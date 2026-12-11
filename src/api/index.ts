@@ -1,28 +1,24 @@
 import type { Server } from "node:http";
 
-import { errorCode, isMainModule, loadConfig, logger } from "../config.js";
+import { errorCode, isMainModule, loadConfig, logger, readClientTokenHashes } from "../config.js";
 import { type Sql, createSql } from "../db/client.js";
 import { createApi } from "./app.js";
 import { ApiConfigError } from "./errors.js";
 import { API_LISTEN_HOST, API_LISTEN_PORT, startHttpServer } from "./server.js";
+
+type ApiListen = typeof startHttpServer;
+
+export interface OpenApiOptions {
+  env?: NodeJS.ProcessEnv;
+  listen?: ApiListen;
+}
 
 /**
  * Процесс API. SIGTERM дослушивает принятые запросы и закрывает пул.
  * Успешный статус запуска отсюда не ставится: просроченную аренду вернёт reaper.
  */
 async function main(): Promise<void> {
-  const config = loadConfig();
-  if (config.harnessApiToken.length === 0) {
-    throw new ApiConfigError("api token is empty");
-  }
-
-  const sql = createSql(config.databaseUrl);
-  const app = createApi({
-    sql,
-    token: config.harnessApiToken,
-    adminToken: config.harnessAdminToken,
-  });
-  const server = startHttpServer(app, API_LISTEN_PORT);
+  const { server, sql } = await openApi();
   server.on("error", (error) => {
     logger.error({ err: error }, "http server error");
     process.exit(1);
@@ -61,6 +57,38 @@ async function main(): Promise<void> {
 
   await waitListening(server);
   logger.info({ host: API_LISTEN_HOST, port: API_LISTEN_PORT }, "api listening");
+}
+
+/**
+ * Пустой HARNESS_API_TOKEN — ApiConfigError до listen, даже если файл хешей верный.
+ * Файл только добавляет имена рядом с непустым legacy и сам сокет не открывает.
+ * Читается один раз: SIGHUP его не перечитывает.
+ */
+export async function openApi(options: OpenApiOptions = {}): Promise<{ server: Server; sql: Sql }> {
+  const config = loadConfig(options.env);
+  if (config.harnessApiToken.length === 0) {
+    throw new ApiConfigError("api token is empty");
+  }
+  const clientTokens = await readClientTokenHashes(config);
+  const sql = createSql(config.databaseUrl);
+  try {
+    const app = createApi({
+      sql,
+      token: config.harnessApiToken,
+      adminToken: config.harnessAdminToken,
+      clientTokens,
+    });
+    const listen = options.listen ?? startHttpServer;
+    const server = listen(app, API_LISTEN_PORT);
+    return { server, sql };
+  } catch (error) {
+    try {
+      await sql.end({ timeout: 5 });
+    } catch (endError) {
+      logger.error({ err: endError }, "api database close failed");
+    }
+    throw error;
+  }
 }
 
 async function finishShutdown(

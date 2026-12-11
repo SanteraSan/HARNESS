@@ -1,0 +1,27 @@
+{
+  "contract": "harness.services.v1",
+  "services": [
+    {
+      "id": "taskflow",
+      "base_url": "http://127.0.0.1:9/",
+      "auth": { "type": "bearer", "env": "TASKFLOW_SERVICE_BEARER" },
+      "tools": [
+        {
+          "name": "rag_search",
+          "version": "1",
+          "effect": "read",
+          "description": "поиск по документам человека, чья связка уже записана",
+          "accepts_blobs": false,
+          "parameters": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["query"],
+            "properties": {
+              "query": { "type": "string", "minLength": 1, "maxLength": 4000 }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

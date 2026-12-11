@@ -25,6 +25,11 @@ import { decideToolCall, modelToolsForAllowlist } from "../tools/index.js";
 import type { ServiceCatalog } from "../services/index.js";
 import { runModelTurn, type ModelTurnOptions } from "./model-turn.js";
 import { prepareToolResultForModel } from "./tool-result-text.js";
+import {
+  CLOUD_NOT_PREPARED_TEXT,
+  settleSpanDraft,
+  SPAN_SYSTEM_TEXT,
+} from "../telegram/cloud-draft.js";
 
 /**
  * Синхронный JSON.parse длиннее этого не запускаем:
@@ -129,6 +134,14 @@ export class OpenAICompatRunner implements Runner {
     const chatAlias = this.chatModelAlias;
     this.chatModelAlias = null;
     const agent = await this.requireAgent(claimed.agentId);
+    if (claimed.payload.purpose === "span") {
+      await this.runSpan(claimed, ctx, agent);
+      return;
+    }
+    if (claimed.payload.purpose === "cloud") {
+      await this.runCloud(claimed, ctx, agent, chatAlias);
+      return;
+    }
     const allowlist = [...agent.toolAllowlist];
     const tools = this.toolsForModel(allowlist, ctx.tools);
     const messages = initialMessages(agent.systemPrompt, claimed.payload.message);
@@ -240,6 +253,151 @@ export class OpenAICompatRunner implements Runner {
       ctx,
       claimed.id,
       outcomeFor(resolved, totals, "failed", null, "step_budget_exhausted"),
+    );
+  }
+
+  /**
+   * Разметка идёт до finishFinal обычного цикла.
+   * Ответ модели не пишется в final_text, выдержку шага, error и лог.
+   */
+  private async runSpan(claimed: ClaimedRun, ctx: RunnerContext, agent: RunnerAgent): Promise<void> {
+    const alive = await ctx.heartbeat(claimed.id, ctx.workerId, ctx.leaseSeconds);
+    if (!alive) {
+      logger.warn({ run_id: claimed.id }, "lock lost");
+      return;
+    }
+    const resolved: ResolvedAlias = { modelAlias: "agent", provider: agent.provider };
+    const input: ModelInput = {
+      model: "agent",
+      temperature: 0,
+      maxTokens: agent.maxCompletionTokens,
+      messages: [
+        { role: "system", content: SPAN_SYSTEM_TEXT, toolCallId: null, toolCalls: null },
+        { role: "user", content: claimed.payload.message, toolCallId: null, toolCalls: null },
+      ],
+      tools: [],
+    };
+    let output: ModelOutput | null = null;
+    try {
+      const turn = await runModelTurn({
+        turn: this.modelTurn,
+        runId: claimed.id,
+        workerId: ctx.workerId,
+        leaseSeconds: ctx.leaseSeconds,
+        heartbeatRun: (runId, workerId, leaseSeconds) => ctx.heartbeat(runId, workerId, leaseSeconds),
+        onSlotLost: async () => {
+          await this.finishSlotLost(ctx, claimed.id, resolved);
+        },
+        holdUntilCallStops: true,
+        call: (signal) => ctx.model.complete({ ...input, signal }),
+        afterHeld: () => Promise.resolve(),
+      });
+      if (!turn.ok) {
+        return;
+      }
+      output = turn.value;
+    } catch {
+      logger.warn({ run_id: claimed.id }, "span model failed");
+      output = null;
+    }
+    const db = this.sql;
+    const finalText =
+      db === undefined
+        ? CLOUD_NOT_PREPARED_TEXT
+        : await settleSpanDraft(
+            db,
+            claimed.idempotencyKey,
+            claimed.payload.message,
+            output === null
+              ? null
+              : { content: output.content, toolCallCount: output.toolCalls.length },
+            (text) => this.mask(text),
+          );
+    await this.finishFinal(
+      ctx,
+      claimed.id,
+      resolved,
+      {
+        promptTokens: output?.promptTokens ?? null,
+        completionTokens: output?.completionTokens ?? null,
+      },
+      finalText,
+      costFor(resolved.provider, output),
+    );
+  }
+
+  /**
+   * После маршрута внешний ход принудительно coder-cloud и provider local.
+   * История, ключ tools и поле reasoning у agent сюда не переносятся.
+   */
+  private async runCloud(
+    claimed: ClaimedRun,
+    ctx: RunnerContext,
+    agent: RunnerAgent,
+    chatAlias: ChatModelAlias | null,
+  ): Promise<void> {
+    const alive = await ctx.heartbeat(claimed.id, ctx.workerId, ctx.leaseSeconds);
+    if (!alive) {
+      logger.warn({ run_id: claimed.id }, "lock lost");
+      return;
+    }
+    await this.resolveAlias(agent, claimed.tenantId, [], chatAlias);
+    const resolved: ResolvedAlias = { modelAlias: "coder-cloud", provider: "local" };
+    const input: ModelInput = {
+      model: "coder-cloud",
+      temperature: 0,
+      maxTokens: agent.maxCompletionTokens,
+      messages: [
+        {
+          role: "system",
+          content: appendCoderCloudNote(systemInstruction(agent.systemPrompt)),
+          toolCallId: null,
+          toolCalls: null,
+        },
+        { role: "user", content: claimed.payload.message, toolCallId: null, toolCalls: null },
+      ],
+      tools: [],
+      reasoningEffort: "none",
+    };
+    const turn = await runModelTurn({
+      turn: this.modelTurn,
+      runId: claimed.id,
+      workerId: ctx.workerId,
+      leaseSeconds: ctx.leaseSeconds,
+      heartbeatRun: (runId, workerId, leaseSeconds) => ctx.heartbeat(runId, workerId, leaseSeconds),
+      onSlotLost: async () => {
+        await this.finishSlotLost(ctx, claimed.id, resolved);
+      },
+      holdUntilCallStops: true,
+      call: (signal) => ctx.model.complete({ ...input, signal }),
+      afterHeld: () => Promise.resolve(),
+    });
+    if (!turn.ok) {
+      return;
+    }
+    const output = turn.value;
+    const totals: TokenTotals = {
+      promptTokens: output.promptTokens,
+      completionTokens: output.completionTokens,
+    };
+    const cost = costFor(resolved.provider, output);
+    const interpreted = interpretModelOutput(output);
+    if (interpreted.type === "final") {
+      await this.finishFinal(ctx, claimed.id, resolved, totals, interpreted.text, cost);
+      return;
+    }
+    if (interpreted.type === "tools") {
+      await this.finishExternalToolCall(ctx, claimed.id, resolved, totals, cost);
+      return;
+    }
+    await this.finishParseError(
+      ctx,
+      claimed.id,
+      resolved,
+      totals,
+      interpreted.reason,
+      output.content,
+      cost,
     );
   }
 

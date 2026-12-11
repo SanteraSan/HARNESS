@@ -84,7 +84,7 @@ async function enqueueRun(sql: Sql, input: EnqueueInput): Promise<EnqueueResult>
     }
 
     const priority = priorityForInsert(input.priority);
-    const payload = requirePayload({ message: input.message });
+    const payload = payloadForEnqueue(input);
     const inserted = await tx<Record<string, unknown>[]>`
       insert into runs (
         tenant_id,
@@ -341,6 +341,15 @@ function mapRun(value: unknown): RunRecord {
 
 function isRow(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** В payload копируются только message и, если передано внутри процесса, purpose. */
+function payloadForEnqueue(input: EnqueueInput): RunPayload {
+  const raw: { message: string; purpose?: "span" | "cloud" } = { message: input.message };
+  if (input.purpose !== undefined) {
+    raw.purpose = input.purpose;
+  }
+  return requirePayload(raw);
 }
 
 function requirePayload(value: unknown): RunPayload {

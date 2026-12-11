@@ -38,7 +38,7 @@ describe("m2 acceptance", () => {
     vi.restoreAllMocks();
   });
 
-  it("должен создать один файл, если record_note вызван дважды с одним ключом", async () => {
+  it("должен ответить idempotency_conflict и сохранить первый файл, если второй record_note с тем же ключом пишет другой путь и текст", async () => {
     await applyRouteRules();
     await allowRecordNote();
     const rule = await routeRule("write_tool");
@@ -94,8 +94,8 @@ describe("m2 acceptance", () => {
       }),
       expect.objectContaining({
         tool_name: "record_note",
-        response_excerpt: "wrote out/one.txt",
-        error: null,
+        response_excerpt: "idempotency_conflict",
+        error: "idempotency_conflict",
       }),
     ]);
     expect(steps.some((step) => step.kind === "policy_deny")).toBe(false);
@@ -104,10 +104,8 @@ describe("m2 acceptance", () => {
     expect(row.final_text).toBe("готово");
   });
 
-  it("должен на следующем запуске того же хода выбрать внешний алиас после parse_error локальной модели", async () => {
+  it("должен на следующем запуске того же хода оставить алиас agent после parse_error локальной модели", async () => {
     await applyRouteRules();
-    const rule = await routeRule("second_parse_error");
-    expect(rule).toEqual({ model_alias: "coder-cloud", provider: "external" });
 
     const raw = '{"name":"read_file","arguments":{"path":"secret.txt"}}';
     const local = scriptedModel([textOutput(raw)]);
@@ -136,29 +134,29 @@ describe("m2 acceptance", () => {
       failedSteps.some((step) => step.kind === "tool_call" || step.kind === "tool_result"),
     ).toBe(false);
 
-    const external = scriptedModel([textOutput("готово")]);
+    const nextModel = scriptedModel([textOutput("готово")]);
     const nextRun = await queue.enqueue(enqueueInput("m2-parse-next", { message: SAME_TURN }));
 
     await withTempRoot(async (root) => {
       await drainOnce({
         runner: productRunner(root),
-        model: external.model,
+        model: nextModel.model,
         tools: toolRegistry,
       });
     });
 
-    expect(external.inputs.map((input) => input.model)).toEqual([rule.model_alias]);
-    expect(external.inputs[0]?.tools).toEqual([]);
-    const escalated = await storedRun(nextRun.run.id);
-    expect(escalated.status).toBe("succeeded");
-    expect(escalated.model_alias).toBe(rule.model_alias);
-    expect(escalated.provider).toBe("external");
-    expect(escalated.final_text).toBe("готово");
+    expect(nextModel.inputs.map((input) => input.model)).toEqual(["agent"]);
+    expect(nextModel.inputs[0]?.tools.map((tool) => tool.name)).toEqual(["read_file", "list_dir"]);
+    const next = await storedRun(nextRun.run.id);
+    expect(next.status).toBe("succeeded");
+    expect(next.model_alias).toBe("agent");
+    expect(next.provider).toBe("local");
+    expect(next.final_text).toBe("готово");
     const nextSteps = await storedSteps(nextRun.run.id);
     expect(nextSteps[0]).toEqual(
       expect.objectContaining({
         kind: "model_request",
-        request_excerpt: `${rule.model_alias}\n${SAME_TURN}`,
+        request_excerpt: `agent\n${SAME_TURN}`,
       }),
     );
   });
