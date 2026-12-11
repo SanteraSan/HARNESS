@@ -95,6 +95,49 @@ describe("cloud draft run", () => {
     expect(required(kept.followRunId)).not.toBe(required(prepared.followRunId));
   });
 
+  it("должен заменить короткую подстроку по исходному тексту и не съесть букву внутри метки", async () => {
+    const prepared = await send("/cloud Ann P", "5601");
+    const model = scripted(() => textOutput('["Ann","P"]'));
+    await drain(model);
+    const draft = await draftByKey(`tg:${AGENT_ID}:5601`);
+    const cleaned = "[PERSON] [PERSON]";
+    expect(draft.status).toBe("pending_confirm");
+    expect(draft.scrubbed_text).toBe(cleaned);
+    const run = await storedRun(required(prepared.followRunId));
+    expect(run.final_text).toBe(preview(cleaned, draft.id));
+  });
+
+  it("должен сохранить в черновике тот же текст, который человек видит после вырезания секрета", async () => {
+    const prepared = await send("/cloud Bearer Анна", "5602");
+    const model = scripted(() => textOutput('["Анна"]'));
+    await drain(model);
+    const draft = await draftByKey(`tg:${AGENT_ID}:5602`);
+    const run = await storedRun(required(prepared.followRunId));
+    expect(draft.status).toBe("pending_confirm");
+    expect(draft.scrubbed_text).toBe("[redacted]");
+    expect(draft.scrubbed_text).not.toContain("Анна");
+    expect(run.final_text).toBe(preview(draft.scrubbed_text, draft.id));
+    expect(run.final_text).not.toContain("Bearer");
+  });
+
+  it("должен не показать подтверждение, если срок черновика истёк до записи разметки", async () => {
+    const prepared = await send("/cloud Иван срок", "5603");
+    await sql`
+      update cloud_drafts
+      set expires_at = now() - interval '1 minute'
+      where span_idempotency_key = ${`tg:${AGENT_ID}:5603`}
+    `;
+    const model = scripted(() => textOutput('["Иван"]'));
+    await drain(model);
+    const draft = await draftByKey(`tg:${AGENT_ID}:5603`);
+    const run = await storedRun(required(prepared.followRunId));
+    expect(draft.status).toBe("pending_span");
+    expect(draft.scrubbed_text).toBe("Иван срок");
+    expect(run.status).toBe("succeeded");
+    expect(run.final_text).toBe(NOT_PREPARED);
+    expect(run.final_text).not.toContain("/send");
+  });
+
   it("должен при пустом JSON-массиве показать текст человеку и не вызвать внешнюю модель", async () => {
     const prepared = await send("/cloud Короткий вопрос без имени", "5201");
     const model = scripted(() => textOutput("[]"));

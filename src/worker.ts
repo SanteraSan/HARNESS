@@ -695,6 +695,7 @@ function workerLoopOptions(
     harnessTestDatabaseUrl: config.harnessTestDatabaseUrl,
     litellmApiKey: config.litellmApiKey,
     harnessApiToken: config.harnessApiToken,
+    harnessAdminToken: config.harnessAdminToken,
     telegramBotToken: config.telegramBotToken,
     connectorSecretsKey: config.connectorSecretsKey,
   });

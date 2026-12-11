@@ -175,11 +175,13 @@ export async function settleSpanDraft(
   idempotencyKey: string,
   maskedText: string,
   model: { content: string | null; toolCallCount: number } | null,
+  conceal: (text: string) => string,
 ): Promise<string> {
   requireKey(idempotencyKey);
-  const cleaned = replacementText(maskedText, model);
+  const replaced = replacementText(maskedText, model);
+  const cleaned = replaced === null ? null : conceal(replaced);
   try {
-    if (cleaned === null) {
+    if (cleaned === null || cleaned.length === 0 || cleaned.length > 8000) {
       await rejectIfPending(sql, idempotencyKey);
       return CLOUD_NOT_PREPARED_TEXT;
     }
@@ -189,6 +191,7 @@ export async function settleSpanDraft(
           scrubbed_text = ${cleaned}
       where span_idempotency_key = ${idempotencyKey}
         and status = 'pending_span'
+        and expires_at > now()
       returning id::text as id
     `;
     const id = updated[0]?.id;
@@ -560,7 +563,7 @@ function replacementText(
     return null;
   }
   const cleaned = applySpans(maskedText, parts);
-  if (cleaned.length === 0 || cleaned.length > 8000) {
+  if (cleaned === null || cleaned.length === 0 || cleaned.length > 8000) {
     return null;
   }
   return cleaned;
@@ -644,11 +647,25 @@ function occurrenceRanges(text: string, part: string): { start: number; end: num
   return ranges;
 }
 
-function applySpans(text: string, parts: readonly string[]): string {
-  const ordered = [...parts].sort((left, right) => right.length - left.length);
+/**
+ * Диапазоны считаются по исходному тексту.
+ * Повторный поиск по уже вставленной метке съел бы букву внутри [PERSON].
+ */
+function applySpans(text: string, parts: readonly string[]): string | null {
+  const ranges: { start: number; end: number }[] = [];
+  for (const part of parts) {
+    const found = occurrenceRanges(text, part);
+    if (found === null) {
+      return null;
+    }
+    for (const range of found) {
+      ranges.push(range);
+    }
+  }
+  const ordered = [...ranges].sort((left, right) => right.start - left.start);
   let cleaned = text;
-  for (const part of ordered) {
-    cleaned = cleaned.split(part).join(PERSON_LABEL);
+  for (const range of ordered) {
+    cleaned = cleaned.slice(0, range.start) + PERSON_LABEL + cleaned.slice(range.end);
   }
   return cleaned;
 }
