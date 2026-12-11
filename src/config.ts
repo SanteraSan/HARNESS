@@ -382,7 +382,8 @@ const CLIENT_TOKEN_LINE_MAX = 129;
 /**
  * Файл хешей читает только этот модуль. Сырого токена в файле нет.
  * Группа и прочие не читают: режим слабее 0600 — конфигурация недействительна.
- * Повтор имени и имя legacy при непустом HARNESS_API_TOKEN тоже недействительны.
+ * Повтор имени, повтор суммы и сумма, совпавшая с SHA-256 непустого HARNESS_API_TOKEN, недействительны.
+ * Имя legacy при непустом токене окружения тоже недействительно.
  * Пустой токен окружения сам сокет не открывает: это решает процесс API до listen.
  */
 export async function readClientTokenHashes(config: Config): Promise<readonly ClientTokenHash[]> {
@@ -390,7 +391,11 @@ export async function readClientTokenHashes(config: Config): Promise<readonly Cl
     return [];
   }
   const raw = await readClientTokenHashFile(config.clientTokenHashesPath);
-  return parseClientTokenHashFile(raw, config.harnessApiToken.length > 0);
+  const legacyDigest =
+    config.harnessApiToken.length > 0
+      ? createHash("sha256").update(config.harnessApiToken, "utf8").digest()
+      : null;
+  return parseClientTokenHashFile(raw, legacyDigest);
 }
 
 async function readClientTokenHashFile(filePath: string): Promise<string> {
@@ -409,7 +414,14 @@ async function readClientTokenHashFile(filePath: string): Promise<string> {
     if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > CLIENT_TOKEN_FILE_MAX_BYTES) {
       throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
     }
-    return await handle.readFile("utf8");
+    // stat не держит потолок: файл может вырасти до чтения. Дальше одного лишнего байта не читаем.
+    const cap = CLIENT_TOKEN_FILE_MAX_BYTES + 1;
+    const buffer = Buffer.alloc(cap);
+    const { bytesRead } = await handle.read(buffer, 0, cap, 0);
+    if (bytesRead > CLIENT_TOKEN_FILE_MAX_BYTES) {
+      throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+    }
+    return buffer.toString("utf8", 0, bytesRead);
   } catch (error) {
     if (error instanceof ConfigError) {
       throw error;
@@ -422,7 +434,7 @@ async function readClientTokenHashFile(filePath: string): Promise<string> {
 
 function parseClientTokenHashFile(
   raw: string,
-  legacyReserved: boolean,
+  legacyDigest: Buffer | null,
 ): readonly ClientTokenHash[] {
   if (raw.includes("\0") || raw.includes("\r")) {
     throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
@@ -435,14 +447,22 @@ function parseClientTokenHashFile(
     throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
   }
 
-  const seen = new Set<string>();
+  const seenNames = new Set<string>();
+  const seenDigests = new Set<string>();
   const rows: ClientTokenHash[] = [];
   for (const line of body.split("\n")) {
     const row = parseClientTokenLine(line);
-    if (seen.has(row.name) || (legacyReserved && row.name === "legacy")) {
+    const digestHex = row.sha256.toString("hex");
+    const legacyName = legacyDigest !== null && row.name === "legacy";
+    const legacySum =
+      legacyDigest !== null &&
+      row.sha256.length === legacyDigest.length &&
+      timingSafeEqual(row.sha256, legacyDigest);
+    if (seenNames.has(row.name) || seenDigests.has(digestHex) || legacyName || legacySum) {
       throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
     }
-    seen.add(row.name);
+    seenNames.add(row.name);
+    seenDigests.add(digestHex);
     rows.push(row);
   }
   return rows;

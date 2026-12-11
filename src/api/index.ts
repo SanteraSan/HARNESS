@@ -65,7 +65,7 @@ async function main(): Promise<void> {
  * Читается один раз: SIGHUP его не перечитывает.
  */
 export async function openApi(options: OpenApiOptions = {}): Promise<{ server: Server; sql: Sql }> {
-  const config = loadConfig(options.env ?? process.env);
+  const config = loadConfig(options.env);
   if (config.harnessApiToken.length === 0) {
     throw new ApiConfigError("api token is empty");
   }

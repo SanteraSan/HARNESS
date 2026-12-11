@@ -26,7 +26,7 @@
 HTTP хаба сейчас, `src/api/app.ts`:
 
 - `GET /health` без токена, тело `{ "ok": true }`.
-- `POST /v1/runs` и `GET /v1/runs/:id`. Bearer — непустой `HARNESS_API_TOKEN` под именем `legacy` либо имя из `CLIENT_TOKEN_HASHES`. Пустой токен API процесс не доводит до `listen`.
+- `POST /v1/runs` и `GET /v1/runs/:id`. Bearer — сам токен, не имя и не хеш: непустой `HARNESS_API_TOKEN` (на старте он получает имя `legacy`) либо токен, чей SHA-256 записан в `CLIENT_TOKEN_HASHES`. Пустой токен API процесс не доводит до `listen`.
 - `GET /admin` отдаёт страницу без bearer. `GET /v1/admin/runs`, шаги, агенты и кроны читают отдельный `HARNESS_ADMIN_TOKEN`.
 
 Слушает константа `API_LISTEN_HOST` = `127.0.0.1`, порт `8787`. Тело любого запроса режется на 32 КиБ в `prepareRequest` до Hono. `requestTimeout` 30 с, `headersTimeout` 10 с, `keepAliveTimeout` 5 с. Заголовок ответа `X-Content-Type-Options: nosniff`. Ошибка клиента — `{ "reason": "<код>" }` без стека.

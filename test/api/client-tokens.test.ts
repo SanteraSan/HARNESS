@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { bearerMatchesAny, clientTokenDigest } from "../../src/api/auth.js";
+import { assembleClientCredentials, bearerMatchesAny, clientTokenDigest } from "../../src/api/auth.js";
 import { createApi } from "../../src/api/app.js";
 import { ApiConfigError } from "../../src/api/errors.js";
 import { openApi } from "../../src/api/index.js";
@@ -158,6 +158,14 @@ describe("client tokens", () => {
         label: "uppercase",
         contents: `${ALPHA_NAME} ${validHash.toUpperCase()}\n`,
       },
+      {
+        label: "same-digest",
+        contents: hashFile([alphaLine, hashLine("tablet", ALPHA)]),
+      },
+      {
+        label: "legacy-digest",
+        contents: hashFile([hashLine(PHONE_NAME, LEGACY)]),
+      },
     ];
 
     for (const sample of samples) {
@@ -171,6 +179,51 @@ describe("client tokens", () => {
         expect(outcome.error.message, sample.label).toBe("invalid config: CLIENT_TOKEN_HASHES");
         expect(outcome.error.message, sample.label).not.toContain(LEGACY);
       }
+    }
+  });
+
+  it("должен отвергнуть файл хешей больше 64 КиБ до listen", async () => {
+    const file = await writeHashFile("a".repeat(64 * 1024 + 1), 0o600);
+    const outcome = await openCaptured(
+      apiEnv({ HARNESS_API_TOKEN: LEGACY, CLIENT_TOKEN_HASHES: file }),
+    );
+    expect(outcome.listened).toBe(false);
+    expect(outcome.error).toBeInstanceOf(ConfigError);
+    if (outcome.error instanceof ConfigError) {
+      expect(outcome.error.message).toBe("invalid config: CLIENT_TOKEN_HASHES");
+      expect(outcome.error.message).not.toContain(LEGACY);
+    }
+  });
+
+  it("должен собрать legacy и два разных хеша", () => {
+    const rows = assembleClientCredentials(LEGACY, [
+      { name: ALPHA_NAME, sha256: createHash("sha256").update(ALPHA, "utf8").digest() },
+      { name: PHONE_NAME, sha256: createHash("sha256").update(PHONE, "utf8").digest() },
+    ]);
+    expect(rows.map((row) => row.name)).toEqual(["legacy", ALPHA_NAME, PHONE_NAME]);
+  });
+
+  it("должен не собрать два имени с одной суммой и сумму legacy", () => {
+    const repeated = createHash("sha256").update(ALPHA, "utf8").digest();
+    expect(() =>
+      assembleClientCredentials(LEGACY, [
+        { name: ALPHA_NAME, sha256: repeated },
+        { name: "tablet", sha256: Buffer.from(repeated) },
+      ]),
+    ).toThrow(ApiConfigError);
+
+    const legacyDigest = createHash("sha256").update(LEGACY, "utf8").digest();
+    let thrown: unknown;
+    try {
+      assembleClientCredentials(LEGACY, [{ name: PHONE_NAME, sha256: legacyDigest }]);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ApiConfigError);
+    if (thrown instanceof ApiConfigError) {
+      expect(thrown.message).toBe("client token configuration is invalid");
+      expect(thrown.message).not.toContain(LEGACY);
+      expect(thrown.message).not.toContain(ALPHA);
     }
   });
 

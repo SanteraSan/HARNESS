@@ -67,6 +67,7 @@ export function bearerMatchesAny(
  * Пустой legacy не подмешивает строки файла: файл сам API не открывает.
  * Непустой токен окружения лежит в памяти под именем legacy, дальше сравнивается только хеш.
  * Сырой токен в этот список не кладётся.
+ * Повтор суммы, в том числе сумма legacy, список не собирает: иначе отзыв одной строки оставляет тот же секрет.
  */
 export function assembleClientCredentials(
   legacyToken: string,
@@ -83,13 +84,27 @@ export function assembleClientCredentials(
   ];
   const seen = new Set<string>([LEGACY_TOKEN_NAME]);
   for (const row of named) {
-    if (row.name.length === 0 || seen.has(row.name) || row.sha256.length !== DIGEST_BYTES) {
+    if (
+      row.name.length === 0 ||
+      seen.has(row.name) ||
+      row.sha256.length !== DIGEST_BYTES ||
+      digestRepeats(stored, row.sha256)
+    ) {
       throw new ApiConfigError("client token configuration is invalid");
     }
     seen.add(row.name);
     stored.push(row);
   }
   return stored;
+}
+
+function digestRepeats(stored: readonly NamedClientDigest[], digest: Uint8Array): boolean {
+  for (const row of stored) {
+    if (row.sha256.length === digest.length && timingSafeEqual(row.sha256, digest)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function presentedDigest(headerValue: string | undefined): Buffer | null {
