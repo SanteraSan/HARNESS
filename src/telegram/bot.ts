@@ -1,6 +1,7 @@
 import { Bot, type Context } from "grammy";
 
 import { logger } from "../config.js";
+import type { Sql } from "../db/client.js";
 import type { DialogMessage } from "./buffer.js";
 import { decimalFromSafeInteger } from "./chat-id.js";
 import {
@@ -41,6 +42,10 @@ export interface TelegramBotOptions {
   releaseBuffered?: (chatId: string) => Promise<string | null>;
   followBridge?: FollowBridge;
   saveChatModel?: (chatId: bigint, modelAlias: ChatModelAlias) => Promise<void>;
+  /** Уже созданный пул процесса. Бот второй пул не открывает. */
+  sql?: Sql;
+  /** Список collectSecrets. Обработчик окружение не читает. */
+  secrets?: readonly string[];
 }
 
 /** grammY только переводит апдейт в чистую функцию и отправляет уже готовый текст. */
@@ -117,6 +122,8 @@ async function onMessage(
       hasPendingBuffer: options.hasPendingBuffer,
       findExistingRun: options.findExistingRun,
       saveChatModel: options.saveChatModel,
+      sql: options.sql,
+      secrets: options.secrets,
     });
   } catch (error) {
     logger.error({ err: error }, "telegram enqueue failed");

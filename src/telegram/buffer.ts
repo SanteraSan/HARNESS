@@ -2,7 +2,7 @@ import { logger } from "../config.js";
 import type { EnqueueInput } from "../contracts/types.js";
 import type { Sql } from "../db/client.js";
 import { parseDecimalChatId } from "./chat-id.js";
-import { MESSAGE_LIMIT } from "./decide.js";
+import { isDraftCommandText, MESSAGE_LIMIT } from "./decide.js";
 import { TelegramError } from "./errors.js";
 import { isUuid } from "./ids.js";
 
@@ -141,8 +141,9 @@ export async function findExistingRun(
 }
 
 /**
- * Ставит самое старое сообщение чата, и только одно.
- * Живой queued/running оставляет строку в буфере: следующая ждёт его финиша.
+ * Ставит самое старое обычное сообщение чата, и только одно.
+ * Строка, которая начинается с /cloud, /send или /drop, удаляется и в очередь не идёт.
+ * Живой queued/running оставляет обычную строку: следующая ждёт его финиша.
  */
 export async function releaseNextBuffered(
   sql: Sql,
@@ -152,48 +153,71 @@ export async function releaseNextBuffered(
 ): Promise<ReleasedDialog | null> {
   const agent = requireAgent(agentId);
   const chat = requireChat(chatId);
-  const live = await sql<{ id: string }[]>`
-    select id
-    from runs
-    where agent_id = ${agent}
-      and chat_id = ${sql.types.chat_id(chat)}
-      and status in ('queued', 'running')
-    limit 1
-  `;
-  if (live.length > 0) {
-    return null;
-  }
+  const chatParam = sql.types.chat_id(chat);
 
-  const rows = await sql<Record<string, unknown>[]>`
-    select id, tenant_id, agent_id, chat_id, idempotency_key, message
-    from dialog_buffer
-    where agent_id = ${agent}
-      and chat_id = ${sql.types.chat_id(chat)}
-    order by buffer_seq asc
-    limit 1
-  `;
-  const row = rows[0];
-  if (row === undefined) {
-    return null;
+  for (;;) {
+    const rows = await sql<Record<string, unknown>[]>`
+      select id, tenant_id, agent_id, chat_id, idempotency_key, message
+      from dialog_buffer
+      where agent_id = ${agent}
+        and chat_id = ${chatParam}
+      order by buffer_seq asc
+      limit 1
+    `;
+    const row = rows[0];
+    if (row === undefined) {
+      return null;
+    }
+    if (typeof row.message === "string" && isDraftCommandText(row.message)) {
+      await deleteBufferRow(sql, row.id);
+      continue;
+    }
+
+    const live = await sql<{ id: string }[]>`
+      select id
+      from runs
+      where agent_id = ${agent}
+        and chat_id = ${chatParam}
+        and status in ('queued', 'running')
+      limit 1
+    `;
+    if (live.length > 0) {
+      return null;
+    }
+
+    const buffered = mapBuffered(row);
+    const result = await enqueue({
+      tenantId: buffered.tenantId,
+      agentId: buffered.agentId,
+      source: "telegram",
+      idempotencyKey: buffered.idempotencyKey,
+      message: buffered.message,
+      chatId: buffered.chatId,
+    });
+    if (result.reason === "dialog_busy") {
+      return null;
+    }
+    await sql`
+      delete from dialog_buffer
+      where id = ${buffered.id}
+    `;
+    logger.info({ run_id: result.runId }, "telegram buffer enqueued");
+    return { runId: result.runId, chatId: chat };
   }
-  const buffered = mapBuffered(row);
-  const result = await enqueue({
-    tenantId: buffered.tenantId,
-    agentId: buffered.agentId,
-    source: "telegram",
-    idempotencyKey: buffered.idempotencyKey,
-    message: buffered.message,
-    chatId: buffered.chatId,
-  });
-  if (result.reason === "dialog_busy") {
-    return null;
+}
+
+/** Команда из буфера не становится запуском. Текст строки в лог не пишется. */
+async function deleteBufferRow(sql: Sql, id: unknown): Promise<void> {
+  if (typeof id !== "string" || !isUuid(id)) {
+    throw new TelegramError("invalid_row", "buffer id is invalid");
   }
-  await sql`
+  const removed = await sql`
     delete from dialog_buffer
-    where id = ${buffered.id}
+    where id = ${id}
   `;
-  logger.info({ run_id: result.runId }, "telegram buffer enqueued");
-  return { runId: result.runId, chatId: chat };
+  if (removed.count !== 1) {
+    throw new TelegramError("invalid_row", "buffer command was not removed");
+  }
 }
 
 /** По одному сообщению на чат. Хвост остаётся, пока поставленный запуск не финиширует. */

@@ -1,5 +1,6 @@
 import { errorCode, isMainModule, loadConfig, logger } from "../config.js";
 import { createSql, type Sql } from "../db/client.js";
+import { collectSecrets } from "../model/redact.js";
 import { createRunQueue } from "../queue/index.js";
 import {
   findExistingRun,
@@ -30,6 +31,15 @@ async function main(): Promise<void> {
   }
 
   const sql = createSql(config.databaseUrl);
+  const secrets = collectSecrets({
+    databaseUrl: config.databaseUrl,
+    harnessTestDatabaseUrl: config.harnessTestDatabaseUrl,
+    litellmApiKey: config.litellmApiKey,
+    harnessApiToken: config.harnessApiToken,
+    harnessAdminToken: config.harnessAdminToken,
+    telegramBotToken: config.telegramBotToken,
+    connectorSecretsKey: config.connectorSecretsKey,
+  });
   let poolEnded: Promise<void> | null = null;
   const endPool = (): Promise<void> => {
     if (poolEnded === null) {
@@ -41,6 +51,7 @@ async function main(): Promise<void> {
   try {
     await serve(
       sql,
+      secrets,
       config.telegramBotToken,
       config.telegramAllowedUserIds,
       config.agentSlug,
@@ -54,6 +65,7 @@ async function main(): Promise<void> {
 
 async function serve(
   sql: Sql,
+  secrets: readonly string[],
   token: string,
   allowedUserIds: readonly string[],
   agentSlug: string,
@@ -100,6 +112,8 @@ async function serve(
     releaseBuffered: (chatId) => releaseChat(sql, enqueueTelegram, agentId, chatId),
     followBridge,
     saveChatModel: (chatId, modelAlias) => saveChatModelChoice(sql, chatId, modelAlias),
+    sql,
+    secrets,
   });
   track(pumpBufferedDialogs(sql, enqueueTelegram, agentId, followBridge, abort.signal));
 

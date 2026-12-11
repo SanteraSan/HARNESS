@@ -93,7 +93,7 @@ describe("documents agent", () => {
     `;
   });
 
-  it("должен оставить агента documents на алиасе agent после parse_error и не прочитать route_rules клерка", async () => {
+  it("должен оставить documents и клерка на алиасе agent после parse_error, правило second_parse_error не читается", async () => {
     await applyDocumentsMigration();
     await sql.file(path.resolve("seed/route_rules.sql"));
     const services = catalog(await loadTaskflowManifest());
@@ -138,14 +138,14 @@ describe("documents agent", () => {
     await executeRun(CLERK_ID, "ход клерка", clerkMiss, services, FILE_ROOT);
     const clerkHit = scripted([textOutput("готово клерка")]);
     const clerkRun = await executeRun(CLERK_ID, "следующий ход клерка", clerkHit, services, FILE_ROOT);
-    expect(clerkHit.inputs.map((input) => input.model)).toEqual(["coder-cloud"]);
-    expect(clerkHit.inputs[0]?.tools).toEqual([]);
-    expect(clerkHit.inputs[0]?.reasoningEffort).toBe("none");
-    const escalated = await storedRun(clerkRun.runId);
-    expect(escalated).toMatchObject({
+    expect(clerkHit.inputs.map((input) => input.model)).toEqual(["agent"]);
+    expect(clerkHit.inputs[0]?.tools).not.toEqual([]);
+    expect(clerkHit.inputs[0]?.reasoningEffort).toBeUndefined();
+    const stayedClerk = await storedRun(clerkRun.runId);
+    expect(stayedClerk).toMatchObject({
       status: "succeeded",
-      model_alias: "coder-cloud",
-      provider: "external",
+      model_alias: "agent",
+      provider: "local",
       final_text: "готово клерка",
     });
 
@@ -156,7 +156,6 @@ describe("documents agent", () => {
     `;
     expect(rules).toEqual([
       { agent_id: CLERK_ID, kind: "write_tool", model_alias: "coder-cloud" },
-      { agent_id: CLERK_ID, kind: "second_parse_error", model_alias: "coder-cloud" },
     ]);
   });
 

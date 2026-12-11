@@ -214,6 +214,11 @@ export interface EnqueueInput {
   priority?: number;
   /** Родитель дочернего запуска. Нет поля — в parent_run_id пишется null. */
   parentRunId?: string;
+  /**
+   * span — местная разметка, cloud — внешний ход.
+   * Нет поля — прежняя постановка. POST /v1/runs это поле не видит.
+   */
+  purpose?: "span" | "cloud";
 }
 
 export interface EnqueueResult {
