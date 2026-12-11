@@ -84,61 +84,37 @@ describe("chat model run", () => {
     });
   });
 
-  it("должен после /cloud звать coder-cloud при provider local", async () => {
+  it("должен не звать coder-cloud из сохранённого выбора чата", async () => {
     await saveChatModelChoice(sql, CHAT, "coder-cloud");
     const watched = watchChatChoiceReads(sql);
-    const runId = await enqueue("telegram", "внешний ход");
-    const model = scripted(textOutput("из облака"));
+    const runId = await enqueue("telegram", "обычное сообщение");
+    const model = scripted(textOutput("локально"));
     const driven = await drain(watched.sql, model);
 
     expect(watched.reads()).toBe(1);
     expect(driven.externalCalls).toBe(0);
-    expect(model.inputs.map((input) => input.model)).toEqual(["coder-cloud"]);
-    expect(model.inputs[0]?.tools).toEqual([]);
-    expect(model.inputs[0]?.reasoningEffort).toBe("none");
+    expect(model.inputs.map((input) => input.model)).toEqual(["agent"]);
+    expect(model.inputs[0]?.tools.map((tool) => tool.name)).toEqual(ALLOWLIST);
+    expect(model.inputs[0]).not.toHaveProperty("reasoningEffort");
+    expect(systemText(model.inputs[0]).includes(NO_TOOLS_NOTE)).toBe(false);
     expect(model.inputs[0]?.messages.some((message) => message.role === "tool")).toBe(false);
-    const agent = await loadRunnerAgent(sql, CLERK_ID);
-    const system = systemText(model.inputs[0]);
-    expect(system.startsWith(`${agent.systemPrompt}\n`)).toBe(true);
-    expect(system.endsWith(NO_TOOLS_NOTE)).toBe(true);
     const row = await storedRun(runId);
     expect(row).toMatchObject({
       status: "succeeded",
-      model_alias: "coder-cloud",
+      model_alias: "agent",
       provider: "local",
-      final_text: "из облака",
+      final_text: "локально",
     });
+    const choice = await sql<{ model_alias: string }[]>`
+      select model_alias
+      from chat_model_choices
+      where tenant_id = 'local'
+        and chat_id = ${sql.types.chat_id(CHAT.toString())}
+    `;
+    expect(choice).toEqual([{ model_alias: "coder-cloud" }]);
   });
 
-  it("должен после /cloud не исполнять tool_calls и не звать модель второй раз", async () => {
-    await saveChatModelChoice(sql, CHAT, "coder-cloud");
-    const runId = await enqueue("telegram", "ход с инструментом");
-    const model = scripted({
-      content: null,
-      toolCalls: [{ id: "call-1", name: "read_file", arguments: "{\"path\":\"note.txt\"}" }],
-      promptTokens: 1,
-      completionTokens: 1,
-      model: "reported",
-    });
-    const driven = await drain(sql, model);
-
-    expect(driven.externalCalls).toBe(0);
-    expect(model.inputs).toHaveLength(1);
-    expect(model.inputs[0]?.tools).toEqual([]);
-    expect(model.inputs[0]?.reasoningEffort).toBe("none");
-    expect(systemText(model.inputs[0]).endsWith(NO_TOOLS_NOTE)).toBe(true);
-    expect(model.inputs[0]?.messages.some((message) => message.role === "tool")).toBe(false);
-    const row = await storedRun(runId);
-    expect(row).toMatchObject({
-      status: "failed",
-      error: "external_tool_call",
-      final_text: null,
-      model_alias: "coder-cloud",
-      provider: "local",
-    });
-  });
-
-  it("должен после /local звать agent и оставить provider local", async () => {
+  it("должен после /local звать agent", async () => {
     await saveChatModelChoice(sql, CHAT, "agent");
     const watched = watchChatChoiceReads(sql);
     const runId = await enqueue("telegram", "локальный ход");
@@ -218,55 +194,6 @@ describe("chat model run", () => {
       }).complete(ping("agent")),
     );
     expect(defaultTimeouts).toEqual([60_000]);
-  });
-
-  it("должен после /cloud отправить один JSON без ключа tools, с reasoning_effort none и фразой", async () => {
-    await saveChatModelChoice(sql, CHAT, "coder-cloud");
-    const runId = await enqueue("telegram", "какой шлюз рисует");
-    const agent = await loadRunnerAgent(sql, CLERK_ID);
-    const seen = await withGateway(textCompletionBody("сразу"), async (model) => {
-      const driven = await drain(sql, model);
-      expect(driven.externalCalls).toBe(0);
-    });
-
-    expect(seen).toHaveLength(1);
-    const body = asRecord(seen[0]);
-    expect(Object.hasOwn(body, "tools")).toBe(false);
-    expect(body.model).toBe("coder-cloud");
-    expect(body.reasoning_effort).toBe("none");
-    const system = wireSystem(body);
-    expect(system.startsWith(`${agent.systemPrompt}\n`)).toBe(true);
-    expect(system.endsWith(NO_TOOLS_NOTE)).toBe(true);
-    const row = await storedRun(runId);
-    expect(row).toMatchObject({
-      status: "succeeded",
-      model_alias: "coder-cloud",
-      provider: "local",
-      final_text: "сразу",
-    });
-  });
-
-  it("должен после /cloud на tool_calls завершить запуск failed одним вызовом клиента", async () => {
-    await saveChatModelChoice(sql, CHAT, "coder-cloud");
-    const runId = await enqueue("telegram", "открой файл");
-    const seen = await withGateway(toolCallCompletionBody(), async (model) => {
-      const driven = await drain(sql, model);
-      expect(driven.externalCalls).toBe(0);
-    });
-
-    expect(seen).toHaveLength(1);
-    const body = asRecord(seen[0]);
-    expect(Object.hasOwn(body, "tools")).toBe(false);
-    expect(body.reasoning_effort).toBe("none");
-    expect(wireSystem(body).endsWith(NO_TOOLS_NOTE)).toBe(true);
-    const row = await storedRun(runId);
-    expect(row).toMatchObject({
-      status: "failed",
-      error: "external_tool_call",
-      final_text: null,
-      model_alias: "coder-cloud",
-      provider: "local",
-    });
   });
 
   it("должен после /local отправить read_file и list_dir без ключа reasoning_effort", async () => {
@@ -514,28 +441,6 @@ function textCompletionBody(content: string): unknown {
     model: "reported",
     choices: [{ message: { role: "assistant", content } }],
     usage: { prompt_tokens: 2, completion_tokens: 3 },
-  };
-}
-
-function toolCallCompletionBody(): unknown {
-  return {
-    model: "reported",
-    choices: [
-      {
-        message: {
-          role: "assistant",
-          content: null,
-          tool_calls: [
-            {
-              id: "call-1",
-              type: "function",
-              function: { name: "read_file", arguments: "{\"path\":\"note.txt\"}" },
-            },
-          ],
-        },
-      },
-    ],
-    usage: { prompt_tokens: 1, completion_tokens: 1 },
   };
 }
 

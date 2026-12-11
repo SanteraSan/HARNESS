@@ -329,6 +329,7 @@ async function passChatModelAlias(
 /**
  * Строка chat_model_choices читается только для source = telegram.
  * Нет строки — null, ход остаётся на алиасе агента.
+ * Сохранённый coder-cloud тоже null: выбор чата внешний алиас не подставляет.
  */
 async function readTelegramChatModelAlias(
   sql: Sql,
@@ -350,7 +351,11 @@ async function readTelegramChatModelAlias(
   if (rows.length !== 1) {
     throw new WorkerError("invalid_chat_model", "chat model choice is ambiguous");
   }
-  return requireChatModelAlias(rows[0]?.model_alias);
+  const alias = requireChatModelAlias(rows[0]?.model_alias);
+  if (alias === "coder-cloud") {
+    return null;
+  }
+  return alias;
 }
 
 function requireChatModelAlias(value: unknown): ChatModelAlias {
