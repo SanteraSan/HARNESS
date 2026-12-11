@@ -36,7 +36,8 @@ export interface HandleResult {
 /**
  * Ветка решает отказ, просьбу прислать текст, выбор модели или параметры enqueue.
  * Очередь вызывается в ветке enqueue. Модель отсюда не вызывается.
- * /local и /cloud отвечают текстом процесса и запуск не создают.
+ * /local записывает agent и отвечает текстом процесса. Запуск не создаётся.
+ * Точное /cloud отвечает текстом процесса, алиас не пишет и запуск не создаёт.
  * rememberBusy есть только у бота. Без него фраза прежняя: живой запуск и то, что новый не создан.
  * HTTP в этот модуль не заходит и по-прежнему получает 409 dialog_busy.
  */
@@ -56,7 +57,7 @@ export async function handleTelegramUpdate(
   if (decision.kind === "ignore") {
     return { text: null, followRunId: null, chatId: null, wakeBuffer: false };
   }
-  if (decision.kind === "deny" || decision.kind === "need_text") {
+  if (decision.kind === "deny" || decision.kind === "need_text" || decision.kind === "reply") {
     return { text: decision.text, followRunId: null, chatId: null, wakeBuffer: false };
   }
   if (decision.kind === "choose_model") {

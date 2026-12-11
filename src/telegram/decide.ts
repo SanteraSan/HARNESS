@@ -17,7 +17,8 @@ const TOO_LONG_TEXT = "Сообщение длиннее 8000 символов."
 const LOCAL_COMMAND = "/local";
 const CLOUD_COMMAND = "/cloud";
 const LOCAL_MODEL_TEXT = "Этот чат спрашивает локальную модель.";
-const CLOUD_MODEL_TEXT = "Этот чат спрашивает внешнюю модель.";
+const CLOUD_EXACT_TEXT =
+  "Внешний ход начинается с команды /cloud и текста в одном сообщении.";
 
 /** Алиас выбора чата. Это строка алиаса хода, не провайдер SDK. */
 export type ChatModelAlias = "agent" | "coder-cloud";
@@ -37,6 +38,7 @@ export type UpdateDecision =
   | { kind: "ignore" }
   | { kind: "deny"; text: string }
   | { kind: "need_text"; text: string }
+  | { kind: "reply"; text: string }
   | {
       kind: "choose_model";
       modelAlias: ChatModelAlias;
@@ -84,7 +86,8 @@ export function viewFromParts(parts: IncomingParts): TelegramUpdateView | null {
 /**
  * Решает, ставить ли запуск. Сеть и очередь здесь не вызываются.
  * Ключ идемпотентности: tg:{agentId}:{updateId}.
- * Отдельное сообщение /local или /cloud запуск не ставит: это выбор алиаса чата.
+ * Точное /local запуск не ставит: это выбор алиаса agent.
+ * Точное /cloud запуск не ставит и алиас чата не пишет.
  */
 export function decideUpdate(
   update: TelegramUpdateView,
@@ -110,6 +113,10 @@ export function decideUpdate(
     return { kind: "need_text", text: TOO_LONG_TEXT };
   }
 
+  if (update.content.message === CLOUD_COMMAND) {
+    return { kind: "reply", text: CLOUD_EXACT_TEXT };
+  }
+
   const choice = chatModelCommand(update.content.message);
   if (choice !== null) {
     return {
@@ -128,13 +135,10 @@ export function decideUpdate(
   };
 }
 
-/** Точное сообщение команды. Текст с аргументом остаётся обычным запуском. */
+/** Точное /local. Текст с аргументом и точное /cloud остаются вне выбора алиаса. */
 function chatModelCommand(message: string): { modelAlias: ChatModelAlias; text: string } | null {
   if (message === LOCAL_COMMAND) {
     return { modelAlias: "agent", text: LOCAL_MODEL_TEXT };
-  }
-  if (message === CLOUD_COMMAND) {
-    return { modelAlias: "coder-cloud", text: CLOUD_MODEL_TEXT };
   }
   return null;
 }
