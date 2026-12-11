@@ -17,7 +17,7 @@ import {
   type RunSnapshot,
   type TelegramUpdateView,
 } from "../../src/telegram/decide.js";
-import { prepareRunDelivery } from "../../src/telegram/delivery.js";
+import { commitRunDelivery, prepareRunDelivery } from "../../src/telegram/delivery.js";
 import { followRun, type DeliveryMemory } from "../../src/telegram/follow.js";
 import { handleTelegramUpdate, type TelegramEnqueue } from "../../src/telegram/handle.js";
 import { readRunSnapshot } from "../../src/telegram/read-run.js";
@@ -259,6 +259,7 @@ describe("prepareRunDelivery", () => {
       now: () => 0,
       isStopped: () => false,
       prepareDelivery: prepare,
+      commitDelivery: (sent: boolean) => commitRunDelivery(sql, snapshot.id, sent),
     };
 
     const firstProcess: DeliveryMemory = { sent: new Set() };

@@ -11,8 +11,10 @@ import {
   type ChatModelAlias,
   type RunSnapshot,
 } from "./decide.js";
+import { commitRunDelivery } from "./delivery.js";
 import { followRun, type DeliveryMemory, type FollowDeps } from "./follow.js";
 import { handleTelegramUpdate, type HandleResult, type TelegramEnqueue } from "./handle.js";
+import { isUuid } from "./ids.js";
 
 /** Лимит одного сообщения Bot API. Длинный итог уходит несколькими частями. */
 const TELEGRAM_MESSAGE_LIMIT = 4096;
@@ -21,6 +23,11 @@ const ENQUEUE_FAILED_TEXT = "Не удалось принять сообщени
 
 export interface FollowBridge {
   follow: (runId: string, chatId: string) => void;
+}
+
+/** Обход недоставленных итогов. createTelegramBot записывает функцию, как в followBridge. */
+export interface ResumeBridge {
+  resumeUndelivered: () => Promise<void>;
 }
 
 export interface TelegramBotOptions {
@@ -41,6 +48,7 @@ export interface TelegramBotOptions {
   prepareDelivery?: FollowDeps["prepareDelivery"];
   releaseBuffered?: (chatId: string) => Promise<string | null>;
   followBridge?: FollowBridge;
+  resumeBridge?: ResumeBridge;
   saveChatModel?: (chatId: bigint, modelAlias: ChatModelAlias) => Promise<void>;
   /** Уже созданный пул процесса. Бот второй пул не открывает. */
   sql?: Sql;
@@ -61,11 +69,19 @@ export function createTelegramBot(options: TelegramBotOptions): Bot {
   const send = (chatId: string, text: string): Promise<void> =>
     sendPlainText(bot.api, chatId, text);
 
-  const startFollow = (runId: string, chatId: string): void => {
+  function startFollow(runId: string, chatId: string): void {
     if (options.isStopped()) {
       return;
     }
-    const task = followRun(runId, chatId, {
+    const task = followRun(runId, chatId, deliveryDeps(runId, chatId)).catch((error: unknown) => {
+      logger.error({ err: error, run_id: runId }, "telegram poll failed");
+    });
+    options.track(task);
+  }
+
+  function deliveryDeps(runId: string, chatId: string): FollowDeps {
+    const db = options.sql;
+    return {
       readRun: options.readRun,
       send,
       sleep: options.sleep,
@@ -73,17 +89,59 @@ export function createTelegramBot(options: TelegramBotOptions): Bot {
       isStopped: options.isStopped,
       delivery: options.delivery,
       prepareDelivery: options.prepareDelivery,
+      commitDelivery: db === undefined ? undefined : (sent) => commitRunDelivery(db, runId, sent),
       onSettled: async () => {
         await wakeChat(options, chatId, startFollow);
       },
-    }).catch((error: unknown) => {
-      logger.error({ err: error, run_id: runId }, "telegram poll failed");
-    });
-    options.track(task);
-  };
+    };
+  }
+
+  // Не зовёт startFollow: каждая строка ждёт свой followRun. Второй процесс бота не поднимается.
+  async function resumeUndelivered(): Promise<void> {
+    const db = options.sql;
+    if (db === undefined) {
+      return;
+    }
+    const rows = await db<Record<string, unknown>[]>`
+      select runs.id, runs.chat_id
+      from runs
+      left join run_deliveries on run_deliveries.run_id = runs.id
+      where runs.source = 'telegram'
+        and runs.tenant_id = 'local'
+        and runs.status in ('succeeded', 'failed', 'cancelled')
+        and runs.chat_id is not null
+        and runs.finished_at > now() - interval '11 minutes'
+        and (
+          run_deliveries.run_id is null
+          or (run_deliveries.sent_at is null and run_deliveries.attempts < 3)
+        )
+      order by runs.finished_at asc
+      limit 20
+    `;
+    let followed = 0;
+    for (const row of rows) {
+      if (followed >= 20 || options.isStopped()) {
+        return;
+      }
+      const runId = row.id;
+      const chatId = row.chat_id;
+      // oid 20 уже строка той же формы, что update.chatId. Number() для неё не вызывается.
+      if (typeof runId !== "string" || !isUuid(runId)) {
+        continue;
+      }
+      if (typeof chatId !== "string" || chatId.length === 0) {
+        continue;
+      }
+      followed += 1;
+      await followRun(runId, chatId, deliveryDeps(runId, chatId));
+    }
+  }
 
   if (options.followBridge !== undefined) {
     options.followBridge.follow = startFollow;
+  }
+  if (options.resumeBridge !== undefined) {
+    options.resumeBridge.resumeUndelivered = () => resumeUndelivered();
   }
 
   bot.on("message", async (ctx) => {

@@ -10,7 +10,7 @@ import {
   saveDialogMessage,
 } from "./buffer.js";
 import { saveChatModelChoice } from "./chat-model.js";
-import { createTelegramBot, type FollowBridge } from "./bot.js";
+import { createTelegramBot, type FollowBridge, type ResumeBridge } from "./bot.js";
 import { parseDecimalChatId } from "./chat-id.js";
 import { POLL_INTERVAL_MS } from "./decide.js";
 import { prepareRunDelivery } from "./delivery.js";
@@ -92,6 +92,11 @@ async function serve(
       return undefined;
     },
   };
+  const resumeBridge: ResumeBridge = {
+    resumeUndelivered() {
+      return Promise.resolve();
+    },
+  };
 
   const bot = createTelegramBot({
     token,
@@ -110,10 +115,13 @@ async function serve(
     prepareDelivery: (run) => prepareRunDelivery(sql, run),
     releaseBuffered: (chatId) => releaseChat(sql, enqueueTelegram, agentId, chatId),
     followBridge,
+    resumeBridge,
     saveChatModel: (chatId, modelAlias) => saveChatModelChoice(sql, chatId, modelAlias),
     sql,
     secrets,
   });
+  // bot.start не возвращает управление, пока процесс жив. Обход доставки один раз раньше него.
+  await resumeBridge.resumeUndelivered();
   track(pumpBufferedDialogs(sql, enqueueTelegram, agentId, followBridge, abort.signal));
 
   const shutdown = (signal: "SIGINT" | "SIGTERM"): void => {
