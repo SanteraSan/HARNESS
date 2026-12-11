@@ -27,7 +27,14 @@ const ALLOWED = ["7"];
 const LOCAL_TEXT = "Этот чат спрашивает локальную модель.";
 const CLOUD_EXACT_TEXT =
   "Внешний ход начинается с команды /cloud и текста в одном сообщении.";
-const IMPORT_MARKERS = ["../model", "litellm", "claude-sdk", "claudesdk", "@anthropic-ai"] as const;
+const IMPORT_MARKERS = [
+  "../model/litellm",
+  "../model/index.js",
+  "litellm",
+  "claude-sdk",
+  "claudesdk",
+  "@anthropic-ai",
+] as const;
 
 describe("chat model command", () => {
   beforeEach(async () => {
@@ -153,26 +160,30 @@ describe("chat model command", () => {
     expect(command.text).toBe(CLOUD_EXACT_TEXT);
     expect(await countChoices()).toBe(0);
     expect(recorded.calls).toEqual([]);
+    expect(await countRuns()).toBe(0);
 
     const prose = await handleTelegramUpdate(textView("/cloud пожалуйста", "7", "20"), {
       allowedUserIds: ALLOWED,
       agentId: AGENT_ID,
       enqueue: recorded.enqueue,
+      sql,
       saveChatModel: () => Promise.reject(new Error("prose must not save")),
     });
 
-    expect(prose.followRunId).toBe("run-1");
-    expect(recorded.calls).toEqual([
-      {
-        tenantId: "local",
-        agentId: AGENT_ID,
-        source: "telegram",
-        idempotencyKey: `tg:${AGENT_ID}:20`,
-        message: "/cloud пожалуйста",
-        chatId: CHAT,
-      },
-    ]);
-    expect(typeof recorded.calls[0]?.chatId).toBe("bigint");
+    expect(recorded.calls).toEqual([]);
+    expect(prose.followRunId).not.toBeNull();
+    const rows = await sql<{ message: string }[]>`
+      select payload->>'message' as message
+      from runs
+      where idempotency_key = ${`tg:${AGENT_ID}:20`}
+    `;
+    expect(rows).toEqual([{ message: "пожалуйста" }]);
+    const raw = await sql<{ count: number }[]>`
+      select count(*)::int as count
+      from runs
+      where payload->>'message' = ${"/cloud пожалуйста"}
+    `;
+    expect(raw[0]?.count ?? 0).toBe(0);
   });
 
   it("должен отказать алиасу вне списка", async () => {
