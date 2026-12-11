@@ -19,6 +19,14 @@ const CLOUD_COMMAND = "/cloud";
 const LOCAL_MODEL_TEXT = "Этот чат спрашивает локальную модель.";
 const CLOUD_EXACT_TEXT =
   "Внешний ход начинается с команды /cloud и текста в одном сообщении.";
+const CLOUD_NOT_ACCEPTED_TEXT = "Команда не принята.";
+/** Занятый чат не начинает внешний ход и не кладёт сырой текст в очередь. */
+export const CLOUD_BUSY_TEXT = "Чат занят. Внешний ход не начат.";
+/** Одна фраза на чужой, неизвестный, просроченный и неподтверждённый черновик. */
+export const CLOUD_NOT_SENT_TEXT = "Черновик не отправлен.";
+export const CLOUD_DROPPED_TEXT = "Черновик отменён.";
+const SEND_PREFIX = "/send ";
+const DROP_PREFIX = "/drop ";
 
 /** Алиас выбора чата. Это строка алиаса хода, не провайдер SDK. */
 export type ChatModelAlias = "agent" | "coder-cloud";
@@ -49,6 +57,22 @@ export type UpdateDecision =
       kind: "enqueue";
       idempotencyKey: string;
       message: string;
+      chatId: bigint;
+    }
+  | {
+      kind: "cloud_prepare";
+      idempotencyKey: string;
+      message: string;
+      chatId: bigint;
+    }
+  | {
+      kind: "cloud_send";
+      draftId: string;
+      chatId: bigint;
+    }
+  | {
+      kind: "cloud_drop";
+      draftId: string;
       chatId: bigint;
     };
 
@@ -88,6 +112,7 @@ export function viewFromParts(parts: IncomingParts): TelegramUpdateView | null {
  * Ключ идемпотентности: tg:{agentId}:{updateId}.
  * Точное /local запуск не ставит: это выбор алиаса agent.
  * Точное /cloud запуск не ставит и алиас чата не пишет.
+ * /cloud с текстом, /send и /drop решаются здесь и в очередь обычного текста не попадают.
  */
 export function decideUpdate(
   update: TelegramUpdateView,
@@ -127,12 +152,87 @@ export function decideUpdate(
     };
   }
 
+  const cloud = cloudCommand(update.content.message, agentId, updateId, chatId);
+  if (cloud !== null) {
+    return cloud;
+  }
+
   return {
     kind: "enqueue",
     idempotencyKey: `tg:${agentId}:${updateId}`,
     message: update.content.message,
     chatId,
   };
+}
+
+/**
+ * Строка буфера с таким началом не становится обычным запуском.
+ * Текст уже обрезан вызывающим или обрезается здесь.
+ */
+export function isDraftCommandText(message: string): boolean {
+  const text = message.trim();
+  return text.startsWith("/cloud") || text.startsWith("/send") || text.startsWith("/drop");
+}
+
+function cloudCommand(
+  message: string,
+  agentId: string,
+  updateId: string,
+  chatId: bigint,
+): UpdateDecision | null {
+  const tail = cloudPrepareTail(message);
+  if (tail !== null) {
+    return {
+      kind: "cloud_prepare",
+      idempotencyKey: `tg:${agentId}:${updateId}`,
+      message: tail,
+      chatId,
+    };
+  }
+  const sendId = commandDraftId(message, SEND_PREFIX);
+  if (sendId !== null) {
+    return { kind: "cloud_send", draftId: sendId, chatId };
+  }
+  const dropId = commandDraftId(message, DROP_PREFIX);
+  if (dropId !== null) {
+    return { kind: "cloud_drop", draftId: dropId, chatId };
+  }
+  if (isDraftCommandText(message)) {
+    return { kind: "reply", text: CLOUD_NOT_ACCEPTED_TEXT };
+  }
+  return null;
+}
+
+/** Один пробел или один перевод строки, затем непустой хвост без своего пробельного начала. */
+function cloudPrepareTail(message: string): string | null {
+  if (!message.startsWith(CLOUD_COMMAND) || message.length === CLOUD_COMMAND.length) {
+    return null;
+  }
+  const separator = message.charCodeAt(CLOUD_COMMAND.length);
+  if (separator !== 32 && separator !== 10) {
+    return null;
+  }
+  const tail = message.slice(CLOUD_COMMAND.length + 1);
+  if (tail.length === 0) {
+    return null;
+  }
+  const head = tail.charCodeAt(0);
+  if (head === 32 || head === 10 || head === 13 || head === 9) {
+    return null;
+  }
+  return tail;
+}
+
+/** Префикс, один пробел и uuid. Хвост после uuid командой не является. */
+function commandDraftId(message: string, prefix: string): string | null {
+  if (!message.startsWith(prefix)) {
+    return null;
+  }
+  const id = message.slice(prefix.length);
+  if (!isUuid(id)) {
+    return null;
+  }
+  return id.toLowerCase();
 }
 
 /** Точное /local. Текст с аргументом и точное /cloud остаются вне выбора алиаса. */

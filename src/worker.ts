@@ -24,6 +24,7 @@ import { runModelTurn, type ModelTurnOptions } from "./runner/model-turn.js";
 import { type ChatModelAlias } from "./runner/openai-compat.js";
 import { createSecretVault, type SecretVault } from "./secrets/index.js";
 import { createServiceCatalog, maintainServiceRows } from "./services/index.js";
+import { cloudDraftAllowsTurn } from "./telegram/cloud-draft.js";
 import { assertFileRoot } from "./tools/file-root.js";
 import { toolRegistry } from "./tools/index.js";
 
@@ -34,6 +35,7 @@ const IDLE_POLL_MS = 1000;
 const MAX_TIMER_MS = 2_147_483_647;
 
 const RUNNER_FAILED = "runner_failed";
+const CLOUD_DRAFT_REJECTED = "cloud_draft_rejected";
 
 /**
  * Две реализации на один захват.
@@ -217,6 +219,13 @@ async function runClaimed(
 
   let runner: Runner | undefined;
   try {
+    if (claimed.payload.purpose === "cloud") {
+      const allowed = await cloudTurnAllowed(options, claimed);
+      if (!allowed) {
+        await rejectCloudTurn(options, claimed.id, gate);
+        return;
+      }
+    }
     runner = await selectRunner(options, claimed);
     await passChatModelAlias(options, runner, claimed);
     const ctx = runnerContext(options, gate);
@@ -425,6 +434,59 @@ function pulse(options: WorkerLoopOptions, runId: string, gate: LockGate): void 
  * I7: исключение раннера переводит строку в failed только пока лок наш.
  * Ноль строк heartbeat — лок потерян: succeeded не ставим и новые шаги не пишем.
  */
+/**
+ * purpose cloud сверяется с черновиком до модели.
+ * Отказ — failed и код cloud_draft_rejected, без текста черновика.
+ */
+async function cloudTurnAllowed(options: WorkerLoopOptions, claimed: ClaimedRun): Promise<boolean> {
+  const db = options.selection?.sql;
+  if (db === undefined) {
+    return false;
+  }
+  try {
+    return await cloudDraftAllowsTurn(db, claimed);
+  } catch {
+    return false;
+  }
+}
+
+async function rejectCloudTurn(
+  options: WorkerLoopOptions,
+  runId: string,
+  gate: LockGate,
+): Promise<void> {
+  if (!gate.held) {
+    return;
+  }
+  let alive = false;
+  try {
+    alive = await options.queue.heartbeat(runId, options.workerId, options.leaseSeconds);
+  } catch {
+    logger.error({ run_id: runId }, "heartbeat failed");
+    return;
+  }
+  if (!alive) {
+    markLockLost(runId, gate);
+    return;
+  }
+  try {
+    const wrote = await options.queue.finish(runId, options.workerId, {
+      status: "failed",
+      finalText: null,
+      error: CLOUD_DRAFT_REJECTED,
+      modelAlias: null,
+      provider: null,
+      promptTokens: null,
+      completionTokens: null,
+    });
+    if (!wrote) {
+      markLockLost(runId, gate);
+    }
+  } catch {
+    logger.error({ run_id: runId }, "cloud draft rejection was not recorded");
+  }
+}
+
 async function failOwnedRun(
   options: WorkerLoopOptions,
   runId: string,
