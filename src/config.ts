@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { open, readFile, type FileHandle } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ const envSchema = z.object({
   LITELLM_API_KEY: z.string().default(""),
   CONNECTOR_SECRETS_KEY: z.string().default(""),
   HARNESS_API_TOKEN: z.string().default(""),
+  CLIENT_TOKEN_HASHES: z.string().min(1).optional(),
   HARNESS_ADMIN_TOKEN: z.string().default(""),
   TELEGRAM_BOT_TOKEN: z.string().default(""),
   TELEGRAM_ALLOWED_USER_IDS: z.string().default(""),
@@ -41,6 +42,8 @@ export interface Config {
   litellmApiKey: string;
   connectorSecretsKey: string;
   harnessApiToken: string;
+  /** Путь к файлу хешей именованных токенов. null — файл не задан. */
+  clientTokenHashesPath: string | null;
   harnessAdminToken: string;
   telegramBotToken: string;
   telegramAllowedUserIds: readonly string[];
@@ -116,6 +119,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     litellmApiKey: data.LITELLM_API_KEY,
     connectorSecretsKey: data.CONNECTOR_SECRETS_KEY,
     harnessApiToken: data.HARNESS_API_TOKEN,
+    clientTokenHashesPath: data.CLIENT_TOKEN_HASHES ?? null,
     harnessAdminToken: data.HARNESS_ADMIN_TOKEN,
     telegramBotToken: data.TELEGRAM_BOT_TOKEN,
     telegramAllowedUserIds: parseIdList(data.TELEGRAM_ALLOWED_USER_IDS),
@@ -235,6 +239,10 @@ function pickEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   }
   if (env.HARNESS_API_TOKEN !== undefined) {
     raw.HARNESS_API_TOKEN = env.HARNESS_API_TOKEN;
+  }
+  const clientTokenHashes = trimmed(env.CLIENT_TOKEN_HASHES);
+  if (clientTokenHashes !== undefined) {
+    raw.CLIENT_TOKEN_HASHES = clientTokenHashes;
   }
   if (env.HARNESS_ADMIN_TOKEN !== undefined) {
     raw.HARNESS_ADMIN_TOKEN = env.HARNESS_ADMIN_TOKEN;
@@ -357,6 +365,107 @@ function parseIdList(value: string): readonly string[] {
     }
   }
   return ids;
+}
+
+export interface ClientTokenHash {
+  readonly name: string;
+  readonly sha256: Buffer;
+}
+
+/** Тот же потолок, что у чтения файла инструмента: конфиг не забирает произвольный объём. */
+const CLIENT_TOKEN_FILE_MAX_BYTES = 64 * 1024;
+
+const CLIENT_TOKEN_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
+const CLIENT_TOKEN_HASH = /^[0-9a-f]{64}$/;
+const CLIENT_TOKEN_LINE_MAX = 129;
+
+/**
+ * Файл хешей читает только этот модуль. Сырого токена в файле нет.
+ * Группа и прочие не читают: режим слабее 0600 — конфигурация недействительна.
+ * Повтор имени и имя legacy при непустом HARNESS_API_TOKEN тоже недействительны.
+ * Пустой токен окружения сам сокет не открывает: это решает процесс API до listen.
+ */
+export async function readClientTokenHashes(config: Config): Promise<readonly ClientTokenHash[]> {
+  if (config.clientTokenHashesPath === null) {
+    return [];
+  }
+  const raw = await readClientTokenHashFile(config.clientTokenHashesPath);
+  return parseClientTokenHashFile(raw, config.harnessApiToken.length > 0);
+}
+
+async function readClientTokenHashFile(filePath: string): Promise<string> {
+  let handle: FileHandle;
+  try {
+    // Путь задаёт оператор в CLIENT_TOKEN_HASHES, не запрос клиента.
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- путь из конфига процесса
+    handle = await open(filePath, "r");
+  } catch {
+    throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+  }
+
+  try {
+    const info = await handle.stat();
+    // 0600 и строже: биты группы и прочих нулевые. Исполнение у владельца само по себе не слабее.
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > CLIENT_TOKEN_FILE_MAX_BYTES) {
+      throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+    }
+    return await handle.readFile("utf8");
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      throw error;
+    }
+    throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+  } finally {
+    await handle.close();
+  }
+}
+
+function parseClientTokenHashFile(
+  raw: string,
+  legacyReserved: boolean,
+): readonly ClientTokenHash[] {
+  if (raw.includes("\0") || raw.includes("\r")) {
+    throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+  }
+  if (raw.length === 0) {
+    return [];
+  }
+  const body = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+  if (body.length === 0) {
+    throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+  }
+
+  const seen = new Set<string>();
+  const rows: ClientTokenHash[] = [];
+  for (const line of body.split("\n")) {
+    const row = parseClientTokenLine(line);
+    if (seen.has(row.name) || (legacyReserved && row.name === "legacy")) {
+      throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+    }
+    seen.add(row.name);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function parseClientTokenLine(line: string): ClientTokenHash {
+  if (line.length === 0 || line.length > CLIENT_TOKEN_LINE_MAX) {
+    throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+  }
+  const space = line.indexOf(" ");
+  if (space <= 0 || line.indexOf(" ", space + 1) !== -1) {
+    throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+  }
+  const name = line.slice(0, space);
+  const hex = line.slice(space + 1);
+  if (!CLIENT_TOKEN_NAME.test(name) || !CLIENT_TOKEN_HASH.test(hex)) {
+    throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+  }
+  const sha256 = Buffer.from(hex, "hex");
+  if (sha256.length !== 32) {
+    throw new ConfigError(["CLIENT_TOKEN_HASHES"]);
+  }
+  return { name, sha256 };
 }
 
 function fieldNames(issues: readonly { path: readonly PropertyKey[] }[]): string[] {
