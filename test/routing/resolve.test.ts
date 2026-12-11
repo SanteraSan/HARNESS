@@ -55,7 +55,6 @@ describe("resolveModel", () => {
       order by kind
     `;
     expect(rules).toEqual([
-      { kind: "second_parse_error", model_alias: "coder-cloud", provider: "external" },
       { kind: "write_tool", model_alias: "coder-cloud", provider: "external" },
     ]);
 
@@ -78,8 +77,19 @@ describe("resolveModel", () => {
     });
   });
 
-  it("должен оставить первый parse_error локальным и увести следующий за сутки на внешний алиас", async () => {
+  it("должен оставить следующий parse_error за сутки на алиасе agent, даже если строка second_parse_error вставлена", async () => {
     await applyRouteRules();
+    await sql`
+      insert into route_rules (id, tenant_id, agent_id, kind, model_alias, provider)
+      values (
+        ${randomUUID()},
+        'local',
+        ${CLERK_ID},
+        'second_parse_error',
+        'coder-cloud',
+        'external'
+      )
+    `;
     await expect(resolveClerk([])).resolves.toEqual({
       modelAlias: "agent",
       provider: "local",
@@ -87,8 +97,8 @@ describe("resolveModel", () => {
 
     await insertParseError("recent");
     await expect(resolveClerk(["read"])).resolves.toEqual({
-      modelAlias: "coder-cloud",
-      provider: "external",
+      modelAlias: "agent",
+      provider: "local",
     });
   });
 

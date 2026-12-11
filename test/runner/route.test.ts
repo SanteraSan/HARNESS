@@ -138,7 +138,7 @@ describe("route run", () => {
     expectCost(requests[2]?.cost_usd ?? null, 0.5);
   });
 
-  it("должен оставить первый parse_error локальным, а следующий запуск того же хода увести на внешний алиас", async () => {
+  it("должен оставить первый parse_error локальным, а следующий запуск того же хода тоже на алиасе agent", async () => {
     await applyRouteRules();
     const first = scripted([textOutput(null)]);
     const firstId = await execute("повтори ход", first, []);
@@ -161,20 +161,20 @@ describe("route run", () => {
     const second = scripted([textOutput("готово")]);
     const secondId = await execute("повтори ход", second, []);
 
-    expect(second.inputs.map((input) => input.model)).toEqual(["coder-cloud"]);
+    expect(second.inputs.map((input) => input.model)).toEqual(["agent"]);
     expect(second.inputs[0]?.tools).toEqual([]);
-    const escalated = await storedRun(secondId);
-    expect(escalated).toMatchObject({
+    const next = await storedRun(secondId);
+    expect(next).toMatchObject({
       status: "succeeded",
-      model_alias: "coder-cloud",
-      provider: "external",
+      model_alias: "agent",
+      provider: "local",
       final_text: "готово",
     });
-    const escalatedSteps = await storedSteps(secondId);
-    expect(escalatedSteps.length).toBeGreaterThan(0);
-    expect(escalatedSteps[0]?.request_excerpt).toBe("coder-cloud\nповтори ход");
-    for (const step of escalatedSteps) {
-      expect(step.cost_usd).toBeNull();
+    const nextSteps = await storedSteps(secondId);
+    expect(nextSteps.length).toBeGreaterThan(0);
+    expect(nextSteps[0]?.request_excerpt).toBe("agent\nповтори ход");
+    for (const step of nextSteps) {
+      expectCost(step.cost_usd, 0);
     }
   });
 });

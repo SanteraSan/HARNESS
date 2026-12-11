@@ -73,7 +73,7 @@ describe("ClaudeSdkRunner", () => {
     });
   });
 
-  it("должен оставить OpenAI-совместимый раннер, когда resolveModel вернул external", async () => {
+  it("должен после parse_error оставить алиас agent и provider local и не создать ClaudeSdkRunner", async () => {
     await sql.file(path.resolve(import.meta.dirname, "../../seed/route_rules.sql"));
     const prior = await queue.enqueue(enqueueInput("prior-parse"));
     const locked = await queue.claimNext(WORKER_ID, 120);
@@ -110,7 +110,7 @@ describe("ClaudeSdkRunner", () => {
       },
       { toolEffects: [] },
     );
-    expect(resolved).toEqual({ modelAlias: "coder-cloud", provider: "external" });
+    expect(resolved).toEqual({ modelAlias: "agent", provider: "local" });
 
     const created = await queue.enqueue(enqueueInput("external-turn"));
     const claims = await drive(seen.selection);

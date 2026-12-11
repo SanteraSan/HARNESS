@@ -22,7 +22,6 @@ describe("external only route rules", () => {
       order by kind
     `;
     expect(rules).toEqual([
-      { kind: "second_parse_error", model_alias: "coder-cloud", provider: "external" },
       { kind: "write_tool", model_alias: "coder-cloud", provider: "external" },
     ]);
 
