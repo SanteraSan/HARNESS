@@ -29,6 +29,7 @@ describe("worker model slots", () => {
       },
       heartbeat: (runId, workerId, leaseSeconds) => real.heartbeat(runId, workerId, leaseSeconds),
       reapExpired: () => real.reapExpired(),
+      isCancelRequested: (runId) => real.isCancelRequested(runId),
       finish: (runId, workerId, outcome) => real.finish(runId, workerId, outcome),
     };
     const slots = createModelSlots(sql);

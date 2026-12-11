@@ -230,7 +230,7 @@ async function runClaimed(
     await passChatModelAlias(options, runner, claimed);
     const ctx = runnerContext(options, gate);
     if (options.slots !== undefined && runner instanceof OpenAICompatRunner) {
-      runner.assignModelTurn(modelTurnOf(options, sleep));
+      runner.assignModelTurn(modelTurnOf(options, sleep, claimed, ctx));
       await runner.run(claimed, ctx);
     } else if (options.slots !== undefined) {
       await runSdkUnderSlot(options, claimed, runner, ctx, sleep);
@@ -253,7 +253,12 @@ async function runClaimed(
   }
 }
 
-function modelTurnOf(options: WorkerLoopOptions, sleep: IdleSleep): ModelTurnOptions {
+function modelTurnOf(
+  options: WorkerLoopOptions,
+  sleep: IdleSleep,
+  claimed: ClaimedRun,
+  ctx: RunnerContext,
+): ModelTurnOptions {
   const slots = options.slots;
   if (slots === undefined) {
     throw new WorkerError("model_slots_mismatch", "model slots are not configured");
@@ -263,6 +268,8 @@ function modelTurnOf(options: WorkerLoopOptions, sleep: IdleSleep): ModelTurnOpt
     heartbeatSeconds: options.heartbeatSeconds,
     signal: options.signal,
     sleep,
+    cancelRequested: () => options.queue.isCancelRequested(claimed.id),
+    finish: (outcome) => ctx.finish(claimed.id, options.workerId, outcome),
   };
 }
 
@@ -278,7 +285,7 @@ async function runSdkUnderSlot(
   sleep: IdleSleep,
 ): Promise<void> {
   await runModelTurn({
-    turn: modelTurnOf(options, sleep),
+    turn: modelTurnOf(options, sleep, claimed, ctx),
     runId: claimed.id,
     workerId: options.workerId,
     leaseSeconds: options.leaseSeconds,
@@ -393,7 +400,7 @@ function runnerContext(options: WorkerLoopOptions, gate: LockGate): RunnerContex
       if (!gate.held) {
         return Promise.resolve(false);
       }
-      return options.queue.finish(runId, workerId, outcome);
+      return finishWhileHeld(options, gate, runId, workerId, outcome);
     },
     async appendStep(step) {
       // I7: ноль строк heartbeat — новые шаги не пишем, в том числе после ответа модели.
@@ -528,6 +535,40 @@ function markLockLost(runId: string, gate: LockGate): void {
     gate.timer = undefined;
   }
   logger.warn({ run_id: runId }, "lock lost");
+}
+
+/**
+ * Флаг отмены подменяет любой итог, пока лок жив.
+ * Иначе текст ответа модели попал бы в final_text, а чат увидел бы «Запуск не выполнен.»
+ */
+async function finishWhileHeld(
+  options: WorkerLoopOptions,
+  gate: LockGate,
+  runId: string,
+  workerId: string,
+  outcome: FinishOutcome,
+): Promise<boolean> {
+  if (!gate.held) {
+    return false;
+  }
+  const cancel = await options.queue.isCancelRequested(runId);
+  if (!gate.held) {
+    return false;
+  }
+  const recorded = cancel ? cancelledOutcome() : outcome;
+  return options.queue.finish(runId, workerId, recorded);
+}
+
+function cancelledOutcome(): FinishOutcome {
+  return {
+    status: "cancelled",
+    finalText: null,
+    error: null,
+    modelAlias: null,
+    provider: null,
+    promptTokens: null,
+    completionTokens: null,
+  };
 }
 
 function failedOutcome(): FinishOutcome {

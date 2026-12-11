@@ -1,3 +1,4 @@
+import { logger } from "../config.js";
 import type { Sql } from "../db/client.js";
 import { runPayloadSchema, type RunPayload } from "../contracts/payload.js";
 import type {
@@ -39,6 +40,9 @@ export function createRunQueue(sql: Sql): RunQueue {
     },
     reapExpired() {
       return reapExpiredRuns(sql);
+    },
+    isCancelRequested(runId) {
+      return isRunCancelRequested(sql, runId);
     },
     finish(runId, workerId, outcome) {
       return finishRun(sql, runId, workerId, outcome);
@@ -204,6 +208,7 @@ async function finishRun(
   workerId: string,
   outcome: FinishOutcome,
 ): Promise<boolean> {
+  assertCancelledShape(runId, outcome);
   assertFinishOutcome(outcome);
   const updated = await sql<{ id: string }[]>`
     update runs
@@ -270,6 +275,21 @@ function isUuid(value: string): boolean {
   return true;
 }
 
+/**
+ * cancelled пишется только с пустыми finalText и error.
+ * Текст ответа в журнал не кладётся: в строке есть run_id и код.
+ */
+function assertCancelledShape(runId: string, outcome: FinishOutcome): void {
+  if (outcome.status !== "cancelled") {
+    return;
+  }
+  if (outcome.finalText === null && outcome.error === null) {
+    return;
+  }
+  logger.warn({ run_id: runId, code: "invalid_finish" }, "finish rejected");
+  throw new QueueError("invalid_finish", "finish outcome is invalid");
+}
+
 function assertFinishOutcome(outcome: FinishOutcome): void {
   if (
     outcome.provider !== null &&
@@ -285,6 +305,15 @@ function assertFinishOutcome(outcome: FinishOutcome): void {
 
 function isTokenCount(value: number | null): boolean {
   return value === null || Number.isSafeInteger(value);
+}
+
+async function isRunCancelRequested(sql: Sql, runId: string): Promise<boolean> {
+  const rows = await sql<{ requested: boolean }[]>`
+    select cancel_requested_at is not null as requested
+    from runs
+    where id = ${runId}
+  `;
+  return rows[0]?.requested === true;
 }
 
 function requireClaimed(run: RunRecord): ClaimedRun {

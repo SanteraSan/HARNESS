@@ -57,6 +57,7 @@ describe("migration 001", () => {
       "013_service_report_not_null.sql",
       "015_drop_second_parse_error_rule.sql",
       "016_cloud_drafts.sql",
+      "017_run_cancel.sql",
     ];
     expect(versions.map((row) => row.version)).toEqual(expectedVersions);
     expect(await listMigrationFiles(migrationsDirectory())).toEqual(expectedVersions);

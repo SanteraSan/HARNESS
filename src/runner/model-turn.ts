@@ -19,6 +19,21 @@ export interface ModelTurnOptions {
   heartbeatSeconds: number;
   signal: AbortSignal;
   sleep: (milliseconds: number, signal: AbortSignal) => Promise<void>;
+  /**
+   * Пульс слота спрашивает флаг. Нет поля — прежний ход.
+   * Очередь этот модуль не импортирует.
+   */
+  cancelRequested?: () => Promise<boolean>;
+  /** Уже переданный finish контекста. Пишет cancelled, пока лок жив. */
+  finish?: (outcome: {
+    status: "cancelled";
+    finalText: null;
+    error: null;
+    modelAlias: null;
+    provider: null;
+    promptTokens: null;
+    completionTokens: null;
+  }) => Promise<boolean>;
 }
 
 interface TurnGate {
@@ -28,6 +43,8 @@ interface TurnGate {
   released: boolean;
   /** LiteLLM слушает сигнал. Ветка без слушателя отпускает слот сразу. */
   holdUntilCallStops: boolean;
+  /** Флаг принят при живом локе: обрыв не становится succeeded и не летит наружу. */
+  cancelled: boolean;
   abort: AbortController;
 }
 
@@ -82,6 +99,7 @@ export async function runModelTurn<T>(args: {
     slotLost: false,
     released: false,
     holdUntilCallStops: args.holdUntilCallStops === true,
+    cancelled: false,
     abort: new AbortController(),
   };
   const timer = setInterval(() => {
@@ -93,7 +111,7 @@ export async function runModelTurn<T>(args: {
     const value = await args.call(gate.abort.signal);
     gate.active = false;
     clearInterval(timer);
-    if (gate.runLost) {
+    if (gate.runLost || gate.cancelled) {
       return { ok: false };
     }
     const runAlive = await args.heartbeatRun(args.runId, args.workerId, args.leaseSeconds);
@@ -118,8 +136,8 @@ export async function runModelTurn<T>(args: {
     }
     return { ok: true, value };
   } catch (error) {
-    // Отмена из-за потери лока — не падение раннера и не succeeded.
-    if (gate.holdUntilCallStops && gate.runLost) {
+    // Потеря лока и принятая отмена не ставят succeeded и не летят наружу.
+    if (gate.cancelled || (gate.holdUntilCallStops && gate.runLost)) {
       return { ok: false };
     }
     throw error;
@@ -183,6 +201,27 @@ async function touchSlot(
         gate.released = true;
       }
       return;
+    }
+  } else {
+    const ask = turn.cancelRequested;
+    const finish = turn.finish;
+    if (ask !== undefined && finish !== undefined && (await ask())) {
+      if (!gate.active) {
+        return;
+      }
+      gate.cancelled = true;
+      await finish({
+        status: "cancelled",
+        finalText: null,
+        error: null,
+        modelAlias: null,
+        provider: null,
+        promptTokens: null,
+        completionTokens: null,
+      });
+      if (!gate.abort.signal.aborted) {
+        gate.abort.abort();
+      }
     }
   }
   if (!gate.active) {
