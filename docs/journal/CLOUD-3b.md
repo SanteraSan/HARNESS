@@ -65,3 +65,5 @@
 Просроченный черновик не переводится в подтверждение и не получает строку `/send`. Ответ остаётся «Внешний ход не подготовлен.» Файл миграции не менялся: срок уже лежит в `expires_at`.
 
 Команда `node --env-file` основной базы теста и `vitest run test/model/redact.test.ts test/runner/cloud-draft.test.ts test/telegram/cloud-draft.test.ts test/telegram/personal-mask.test.ts`. Итог: 39 прошли, 0 упали. Затем `tsc --noEmit` и `eslint` по затронутым файлам, оба с кодом 0.
+
+Слияние с `dev` оставило миграцию агента documents `014`, затем `015` и `016`. Тест документов больше не ждёт увод клерка в `coder-cloud`: это правило слой уже снял. Полный `vitest run`: 439 прошли, 1 пропущен, 0 упали. `tsc --noEmit` — код 0.

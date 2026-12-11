@@ -38,7 +38,7 @@ describe("m2 acceptance", () => {
     vi.restoreAllMocks();
   });
 
-  it("должен создать один файл, если record_note вызван дважды с одним ключом", async () => {
+  it("должен ответить idempotency_conflict и сохранить первый файл, если второй record_note с тем же ключом пишет другой путь и текст", async () => {
     await applyRouteRules();
     await allowRecordNote();
     const rule = await routeRule("write_tool");
@@ -94,8 +94,8 @@ describe("m2 acceptance", () => {
       }),
       expect.objectContaining({
         tool_name: "record_note",
-        response_excerpt: "wrote out/one.txt",
-        error: null,
+        response_excerpt: "idempotency_conflict",
+        error: "idempotency_conflict",
       }),
     ]);
     expect(steps.some((step) => step.kind === "policy_deny")).toBe(false);
