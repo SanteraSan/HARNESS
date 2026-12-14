@@ -133,7 +133,11 @@ export function createTelegramBot(options: TelegramBotOptions): Bot {
         continue;
       }
       followed += 1;
-      await followRun(runId, chatId, deliveryDeps(runId, chatId));
+      try {
+        await followRun(runId, chatId, deliveryDeps(runId, chatId));
+      } catch (error: unknown) {
+        logger.error({ err: error, run_id: runId }, "telegram recovery failed");
+      }
     }
   }
 

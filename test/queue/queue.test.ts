@@ -81,6 +81,50 @@ describe("RunQueue", () => {
     expect(await countRuns()).toBe(1);
   });
 
+  it("должен второй одновременный приём в пустой чат вернуть живой запуск и не создать вторую строку", async () => {
+    const chatId = 777001n;
+    // Два соединения: замок виден только так, мок postgres его не доказывает.
+    await withTwoConnections(async (left, right) => {
+      const [first, second] = await Promise.all([
+        createRunQueue(left).enqueue(enqueueInput("empty-race-a", chatId, { message: "один" })),
+        createRunQueue(right).enqueue(enqueueInput("empty-race-b", chatId, { message: "два" })),
+      ]);
+      const created = [first, second].filter((result) => result.reason === "created");
+      const busy = [first, second].filter((result) => result.reason === "dialog_busy");
+      expect(created).toHaveLength(1);
+      expect(busy).toHaveLength(1);
+      const live = created[0];
+      const refused = busy[0];
+      if (live === undefined || refused === undefined) {
+        throw new Error("race result is missing");
+      }
+      expect(live.created).toBe(true);
+      expect(refused.created).toBe(false);
+      expect(refused.run.id).toBe(live.run.id);
+      expect(refused.run.chatId).toBe(chatId);
+      expect(refused.run.status === "queued" || refused.run.status === "running").toBe(true);
+      expect(refused.run.payload.message).toBe(live.run.payload.message);
+    });
+    expect(await countRuns()).toBe(1);
+  });
+
+  it("должен пустой chat_id два разных ключа пустить двумя строками", async () => {
+    await withTwoConnections(async (left, right) => {
+      const [first, second] = await Promise.all([
+        createRunQueue(left).enqueue(enqueueInput("null-race-a", null, { message: "a" })),
+        createRunQueue(right).enqueue(enqueueInput("null-race-b", null, { message: "b" })),
+      ]);
+      expect(first.reason).toBe("created");
+      expect(first.created).toBe(true);
+      expect(second.reason).toBe("created");
+      expect(second.created).toBe(true);
+      expect(first.run.id).not.toBe(second.run.id);
+      expect(first.run.chatId).toBeNull();
+      expect(second.run.chatId).toBeNull();
+    });
+    expect(await countRuns()).toBe(2);
+  });
+
   it("должен создать новый запуск с тем же chat_id после succeeded", async () => {
     const chatId = 5252n;
     const first = await queue.enqueue(enqueueInput("done-1", chatId));
@@ -409,6 +453,28 @@ describe("RunQueue", () => {
     expect(row.locked_by).toBeNull();
     expect(row.finished_at).toBeInstanceOf(Date);
     expect(await queue.claimNext("worker-b", 30)).toBeNull();
+  });
+
+  it("должен finish с succeeded записать cancelled, если флаг отмены уже стоит", async () => {
+    const created = await queue.enqueue(enqueueInput("finish-cancel-flag", null));
+    const claimed = mustClaim(await queue.claimNext("worker-a", 30));
+    expect(claimed.id).toBe(created.run.id);
+    await sql`
+      update runs
+      set cancel_requested_at = now()
+      where id = ${claimed.id}
+    `;
+
+    expect(await queue.finish(claimed.id, "worker-a", succeeded("текст модели"))).toBe(true);
+    const row = await storedRun(claimed.id);
+    expect(row.status).toBe("cancelled");
+    expect(row.final_text).toBeNull();
+    expect(row.error).toBeNull();
+    expect(row.model_alias).toBeNull();
+    expect(row.provider).toBeNull();
+    expect(row.prompt_tokens).toBeNull();
+    expect(row.completion_tokens).toBeNull();
+    expect(row.locked_by).toBeNull();
   });
 
   it("должен записать failed и не отдавать запуск повторно", async () => {

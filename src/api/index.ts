@@ -2,8 +2,10 @@ import type { Server } from "node:http";
 
 import { errorCode, isMainModule, loadConfig, logger, readClientTokenHashes } from "../config.js";
 import { type Sql, createSql } from "../db/client.js";
+import { createRunQueue } from "../queue/index.js";
 import { createApi } from "./app.js";
 import { ApiConfigError } from "./errors.js";
+import { httpBufferEnqueue, pumpHttpDialogBuffer } from "./http-buffer.js";
 import { API_LISTEN_HOST, API_LISTEN_PORT, startHttpServer } from "./server.js";
 
 type ApiListen = typeof startHttpServer;
@@ -15,10 +17,20 @@ export interface OpenApiOptions {
 
 /**
  * Процесс API. SIGTERM дослушивает принятые запросы и закрывает пул.
- * Успешный статус запуска отсюда не ставится: просроченную аренду вернёт reaper.
+ * Выпуск буфера HTTP идёт в этом процессе: пауза 2000 мс, сон обрывается по сигналу.
+ * finish отсюда не вызывается: просроченную аренду вернёт reaper.
  */
 async function main(): Promise<void> {
   const { server, sql } = await openApi();
+  const stopBuffer = new AbortController();
+  const pumping = pumpHttpDialogBuffer(
+    sql,
+    httpBufferEnqueue(createRunQueue(sql)),
+    stopBuffer.signal,
+  );
+  void pumping.catch((error: unknown) => {
+    logger.error({ code: errorCode(error) }, "http buffer pump stopped");
+  });
   server.on("error", (error) => {
     logger.error({ err: error }, "http server error");
     process.exit(1);
@@ -30,6 +42,7 @@ async function main(): Promise<void> {
       return;
     }
     closing = true;
+    stopBuffer.abort();
     logger.info({ signal }, "api shutting down");
     const force = setTimeout(() => {
       logger.error({ code: "shutdown_timeout" }, "api shutdown timed out");

@@ -337,7 +337,7 @@ describe("client tokens", () => {
     expect(stored[0]?.payload).toEqual({ message: "первый" });
   });
 
-  it("должен при живом чате другим токеном вернуть dialog_busy и id живого", async () => {
+  it("должен при живом чате другим токеном ответить 202 buffered и не создать второй запуск", async () => {
     const file = await writeHashFile(hashFile([phoneLine]), 0o600);
     const app = await apiWithHashFile(file);
     const chatId = "5150";
@@ -356,13 +356,16 @@ describe("client tokens", () => {
       message: "два",
       chat_id: chatId,
     });
-    expect(second.status).toBe(409);
-    expect(await readObject(second)).toEqual({
-      id: liveId,
-      reason: "dialog_busy",
-      status: "queued",
-    });
+    expect(second.status).toBe(202);
+    const body = await readObject(second);
+    expect(body).toEqual({ reason: "buffered" });
+    expect(Object.hasOwn(body, "id")).toBe(false);
+    expect(Object.hasOwn(body, "status")).toBe(false);
     expect(await countRuns()).toBe(1);
+
+    const stored = await sql<{ id: string }[]>`select id from runs`;
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.id).toBe(liveId);
   });
 
   it("должен сравнить предъявленный bearer со всеми хешами равной длины и не выйти на первом совпадении", () => {

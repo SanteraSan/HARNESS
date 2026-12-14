@@ -1,3 +1,5 @@
+import type postgres from "postgres";
+
 import { logger } from "../config.js";
 import type { Sql } from "../db/client.js";
 import { runPayloadSchema, type RunPayload } from "../contracts/payload.js";
@@ -54,29 +56,34 @@ export function createRunQueue(sql: Sql): RunQueue {
 /**
  * Одна транзакция: блокировка ключа идемпотентности, затем живой диалог, затем insert.
  * Проверка и вставка разными авто-коммитами дают два запуска.
+ * FOR UPDATE по живым строкам ничего не держит, пока их ноль: второй приём в пустой
+ * чат вставлял свою строку. Замок пары берётся в этой же транзакции и кончается с ней.
+ * Пустой chat_id замок не берёт.
  */
 async function enqueueRun(sql: Sql, input: EnqueueInput): Promise<EnqueueResult> {
   const chatId = input.chatId;
   const parentRunId = parentRunIdForInsert(input.parentRunId);
   return sql.begin(async (tx) => {
-    const existing = await tx<Record<string, unknown>[]>`
-      select *
-      from runs
-      where agent_id = ${input.agentId}
-        and idempotency_key = ${input.idempotencyKey}
-      for update
-    `;
-    const replay = existing[0];
+    const replay = await findIdempotentRun(tx, input.agentId, input.idempotencyKey);
     if (replay !== undefined) {
       return { run: mapRun(replay), created: false, reason: "replay" };
     }
 
     if (chatId !== null) {
+      const chatText = chatId.toString();
+      await tx`
+        select pg_advisory_xact_lock(hashtextextended(${dialogLockKey(input.agentId, chatText)}, 0))
+      `;
+      // Пока ждали замок, тот же ключ мог уже стать строкой. Это replay, не второй запуск.
+      const raced = await findIdempotentRun(tx, input.agentId, input.idempotencyKey);
+      if (raced !== undefined) {
+        return { run: mapRun(raced), created: false, reason: "replay" };
+      }
       const busy = await tx<Record<string, unknown>[]>`
         select *
         from runs
         where agent_id = ${input.agentId}
-          and chat_id = ${tx.types.chat_id(chatId.toString())}
+          and chat_id = ${tx.types.chat_id(chatText)}
           and status in ('queued', 'running')
         order by created_at asc
         for update
@@ -121,6 +128,33 @@ async function enqueueRun(sql: Sql, input: EnqueueInput): Promise<EnqueueResult>
     }
     return { run: mapRun(insertedRow), created: true, reason: "created" };
   });
+}
+
+type QueueTx = postgres.TransactionSql<{ chat_id: string }>;
+
+/**
+ * Ключ замка одного диалога. chat_id остаётся десятичной строкой.
+ * Префикс отделяет пару запуска от ключа буфера Telegram.
+ * Редкое столкновение хеша только сериализует две разные пары: каждая вставляет
+ * свою строку, если в её чате нет живого запуска.
+ */
+function dialogLockKey(agentId: string, chatText: string): string {
+  return `run-dialog:${agentId}:${chatText}`;
+}
+
+async function findIdempotentRun(
+  tx: QueueTx,
+  agentId: string,
+  idempotencyKey: string,
+): Promise<Record<string, unknown> | undefined> {
+  const existing = await tx<Record<string, unknown>[]>`
+    select *
+    from runs
+    where agent_id = ${agentId}
+      and idempotency_key = ${idempotencyKey}
+    for update
+  `;
+  return existing[0];
 }
 
 /**
@@ -200,6 +234,8 @@ async function reapExpiredRuns(sql: Sql): Promise<number> {
 
 /**
  * Пишет итог только пока строка running у этого workerId.
+ * Флаг отмены на момент записи сильнее уже прочитанного итога: иначе succeeded
+ * затирал бы отмену, принятую между чтением флага и этим update.
  * Иначе false: чужой воркер не ставит succeeded и не снимает чужой лок.
  */
 async function finishRun(
@@ -212,13 +248,34 @@ async function finishRun(
   assertFinishOutcome(outcome);
   const updated = await sql<{ id: string }[]>`
     update runs
-    set status = ${outcome.status},
-        final_text = ${outcome.finalText},
-        error = ${outcome.error},
-        model_alias = ${outcome.modelAlias},
-        provider = ${outcome.provider},
-        prompt_tokens = ${outcome.promptTokens},
-        completion_tokens = ${outcome.completionTokens},
+    set status = case
+          when cancel_requested_at is not null then 'cancelled'
+          else ${outcome.status}
+        end,
+        final_text = case
+          when cancel_requested_at is not null then null::text
+          else ${outcome.finalText}
+        end,
+        error = case
+          when cancel_requested_at is not null then null::text
+          else ${outcome.error}
+        end,
+        model_alias = case
+          when cancel_requested_at is not null then null::text
+          else ${outcome.modelAlias}
+        end,
+        provider = case
+          when cancel_requested_at is not null then null::text
+          else ${outcome.provider}
+        end,
+        prompt_tokens = case
+          when cancel_requested_at is not null then null::integer
+          else ${outcome.promptTokens}
+        end,
+        completion_tokens = case
+          when cancel_requested_at is not null then null::integer
+          else ${outcome.completionTokens}
+        end,
         finished_at = now(),
         locked_by = null,
         locked_until = null

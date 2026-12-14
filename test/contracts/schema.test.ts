@@ -60,6 +60,7 @@ describe("migration 001", () => {
       "016_cloud_drafts.sql",
       "017_run_cancel.sql",
       "018_delivery_sent.sql",
+      "019_http_dialog_buffer.sql",
     ];
     expect(versions.map((row) => row.version)).toEqual(expectedVersions);
     expect(await listMigrationFiles(migrationsDirectory())).toEqual(expectedVersions);
