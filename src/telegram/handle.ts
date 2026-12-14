@@ -21,6 +21,7 @@ import {
   scrubCloudText,
   sendCloudDraft,
 } from "./cloud-draft.js";
+import { cancelLiveSlot } from "./cancel-slot.js";
 import { TelegramError } from "./errors.js";
 import { isUuid } from "./ids.js";
 
@@ -82,6 +83,9 @@ export async function handleTelegramUpdate(
       await save(decision.chatId, decision.modelAlias);
     }
     return { text: decision.text, followRunId: null, chatId: null, wakeBuffer: false };
+  }
+  if (decision.kind === "cancel") {
+    return performCancel(options.sql);
   }
   if (
     decision.kind === "cloud_prepare" ||
@@ -145,6 +149,28 @@ export async function handleTelegramUpdate(
     chatId: update.chatId,
     wakeBuffer: false,
   };
+}
+
+/**
+ * Отмена раньше буфера и enqueue. Второй пул не открывается.
+ * Нет sql — запуск не создаётся.
+ */
+async function performCancel(db: Sql | undefined): Promise<HandleResult> {
+  if (db === undefined) {
+    throw new TelegramError("cancel_unavailable", "cancel store is unavailable");
+  }
+  const result = await cancelLiveSlot(db);
+  if (result === "accepted") {
+    return cancelReply("Отмена принята.");
+  }
+  if (result === "already") {
+    return cancelReply("Отмена уже принята.");
+  }
+  return cancelReply("Отменять нечего.");
+}
+
+function cancelReply(text: string): HandleResult {
+  return { text, followRunId: null, chatId: null, wakeBuffer: false };
 }
 
 function bufferFull(chatId: string | null): HandleResult {

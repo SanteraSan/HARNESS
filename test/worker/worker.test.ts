@@ -450,6 +450,7 @@ function spyQueue(real: RunQueue, finishes: FinishOutcome["status"][]): RunQueue
     claimNext: (workerId, leaseSeconds) => real.claimNext(workerId, leaseSeconds),
     heartbeat: (runId, workerId, leaseSeconds) => real.heartbeat(runId, workerId, leaseSeconds),
     reapExpired: () => real.reapExpired(),
+    isCancelRequested: (runId) => real.isCancelRequested(runId),
     finish: async (runId, workerId, outcome) => {
       finishes.push(outcome.status);
       return real.finish(runId, workerId, outcome);
