@@ -130,7 +130,7 @@ describe("createApi", () => {
     expect(stored[0]?.payload).toEqual({ message: "первый" });
   });
 
-  it("должен при живом диалоге вернуть 409 и id живого запуска", async () => {
+  it("должен при живом диалоге ответить 202 buffered без id и не создать второй запуск", async () => {
     const chatId = "4242";
     const first = await postRuns({
       agent_slug: "clerk",
@@ -147,13 +147,23 @@ describe("createApi", () => {
       message: "два",
       chat_id: chatId,
     });
-    expect(second.status).toBe(409);
-    expect(await readObject(second)).toEqual({
-      id: liveId,
-      reason: "dialog_busy",
-      status: "queued",
-    });
+    expect(second.status).toBe(202);
+    const body = await readObject(second);
+    expect(body).toEqual({ reason: "buffered" });
+    expect(Object.hasOwn(body, "id")).toBe(false);
+    expect(Object.hasOwn(body, "status")).toBe(false);
     expect(await countRuns()).toBe(1);
+
+    const stored = await sql<{ id: string }[]>`select id from runs`;
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.id).toBe(liveId);
+
+    const buffered = await sql<{ idempotency_key: string; message: string }[]>`
+      select idempotency_key, message
+      from http_dialog_buffer
+      where idempotency_key = ${"dialog-2"}
+    `;
+    expect(buffered).toEqual([{ idempotency_key: "dialog-2", message: "два" }]);
   });
 
   it("должен ответить 404 на неизвестный slug", async () => {
