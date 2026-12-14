@@ -133,7 +133,7 @@ async function enqueueRun(sql: Sql, input: EnqueueInput): Promise<EnqueueResult>
 type QueueTx = postgres.TransactionSql<{ chat_id: string }>;
 
 /**
- * Ключ замка одного диалога. chat_id — десятичная строка, Number() не вызывается.
+ * Ключ замка одного диалога. chat_id остаётся десятичной строкой.
  * Префикс отделяет пару запуска от ключа буфера Telegram.
  * Редкое столкновение хеша только сериализует две разные пары: каждая вставляет
  * свою строку, если в её чате нет живого запуска.
