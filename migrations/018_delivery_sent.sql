@@ -2,10 +2,22 @@
 -- Старые строки не рассылаются снова: тогдашнюю ошибку от успеха по таблице не отличить.
 -- attempts не больше трёх: четвёртого send нет. Файл 005 не меняется.
 
+-- Повторный прогон не падает, если колонки уже есть, а строка версии ещё нет.
 alter table run_deliveries
-  add column sent_at timestamptz,
-  add column attempts integer not null default 0,
-  add constraint run_deliveries_attempts_range check (attempts between 0 and 3);
+  add column if not exists sent_at timestamptz,
+  add column if not exists attempts integer not null default 0;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'run_deliveries_attempts_range'
+  ) then
+    alter table run_deliveries
+      add constraint run_deliveries_attempts_range check (attempts between 0 and 3);
+  end if;
+end $$;
 
 update run_deliveries
 set sent_at = prepared_at
