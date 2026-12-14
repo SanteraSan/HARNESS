@@ -74,7 +74,8 @@ export type UpdateDecision =
       kind: "cloud_drop";
       draftId: string;
       chatId: bigint;
-    };
+    }
+  | { kind: "cancel" };
 
 export interface IncomingParts {
   updateId: number;
@@ -138,6 +139,11 @@ export function decideUpdate(
     return { kind: "need_text", text: TOO_LONG_TEXT };
   }
 
+  const cancel = cancelDecision(update.content.message);
+  if (cancel !== null) {
+    return cancel;
+  }
+
   if (update.content.message === CLOUD_COMMAND) {
     return { kind: "reply", text: CLOUD_EXACT_TEXT };
   }
@@ -171,7 +177,24 @@ export function decideUpdate(
  */
 export function isDraftCommandText(message: string): boolean {
   const text = message.trim();
-  return text.startsWith("/cloud") || text.startsWith("/send") || text.startsWith("/drop");
+  return (
+    text.startsWith("/cloud") ||
+    text.startsWith("/send") ||
+    text.startsWith("/drop") ||
+    text.startsWith("/cancel")
+  );
+}
+
+/** Точное /cancel после trim. Хвост, суффикс и второй пробел внутри — не команда. */
+function cancelDecision(message: string): UpdateDecision | null {
+  const text = message.trim();
+  if (text === "/cancel") {
+    return { kind: "cancel" };
+  }
+  if (text.startsWith("/cancel")) {
+    return { kind: "reply", text: CLOUD_NOT_ACCEPTED_TEXT };
+  }
+  return null;
 }
 
 function cloudCommand(

@@ -262,6 +262,7 @@ function countingQueue(claims: string[]): RunQueue {
     },
     heartbeat: (runId, workerId, leaseSeconds) => queue.heartbeat(runId, workerId, leaseSeconds),
     reapExpired: () => queue.reapExpired(),
+    isCancelRequested: (runId) => queue.isCancelRequested(runId),
     finish: (runId, workerId, outcome) => queue.finish(runId, workerId, outcome),
   };
 }

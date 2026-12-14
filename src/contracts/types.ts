@@ -168,7 +168,7 @@ export interface Tool {
 }
 
 export interface FinishOutcome {
-  status: "succeeded" | "failed";
+  status: "succeeded" | "failed" | "cancelled";
   finalText: string | null;
   error: string | null;
   modelAlias: string | null;
@@ -232,5 +232,6 @@ export interface RunQueue {
   claimNext(workerId: string, leaseSeconds: number): Promise<ClaimedRun | null>;
   heartbeat(runId: string, workerId: string, leaseSeconds: number): Promise<boolean>;
   reapExpired(): Promise<number>;
+  isCancelRequested(runId: string): Promise<boolean>;
   finish(runId: string, workerId: string, outcome: FinishOutcome): Promise<boolean>;
 }

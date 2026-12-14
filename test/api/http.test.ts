@@ -566,6 +566,7 @@ function queueThatThrows(): RunQueue {
     claimNext: fail,
     heartbeat: fail,
     reapExpired: fail,
+    isCancelRequested: fail,
     finish: fail,
   };
 }
