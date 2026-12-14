@@ -12,8 +12,9 @@ import {
   readWebAsset,
 } from "./admin.js";
 import { assembleClientCredentials, bearerMatches, bearerMatchesAny } from "./auth.js";
-import { readCreateRunInput } from "./body.js";
+import { readCreateRunInput, type CreateRunInput } from "./body.js";
 import { ApiError, clientFailure } from "./errors.js";
+import { handleHttpDialogPost, httpBufferEnqueue, type HttpDialogPostOutcome } from "./http-buffer.js";
 import { findLocalAgentId, readRunWithSteps } from "./read-run.js";
 
 interface ApiVariables {
@@ -34,7 +35,7 @@ export interface CreateApiOptions {
   queue?: RunQueue;
 }
 
-/** HTTP M1. Модель отсюда не вызывается: постановка идёт в уже собранную очередь. */
+/** HTTP. Модель отсюда не вызывается. Непустой chat_id буферизуется здесь, пустой идёт в очередь как раньше. */
 export function createApi(options: CreateApiOptions): Hono<ApiEnv> {
   const queue = options.queue ?? createRunQueue(options.sql);
   const adminToken = options.adminToken ?? "";
@@ -71,27 +72,32 @@ export function createApi(options: CreateApiOptions): Hono<ApiEnv> {
       throw new ApiError("unknown_agent");
     }
 
-    const result = await queue.enqueue({
-      tenantId: "local",
+    const outcome = await handleHttpDialogPost(options.sql, httpBufferEnqueue(queue), {
       agentId,
-      source: "api",
       idempotencyKey: input.idempotencyKey,
       message: input.message,
       chatId: input.chatId,
     });
-    c.set("runId", result.run.id);
-    logger.info({ run_id: result.run.id, reason: result.reason }, "enqueue finished");
-
-    const body = {
-      id: result.run.id,
-      reason: result.reason,
-      status: result.run.status,
-    };
     c.header("X-Content-Type-Options", "nosniff");
-    if (result.reason === "created") {
+    if (outcome.kind === "buffered") {
+      logHeld("buffered", input);
+      return c.json({ reason: "buffered" }, 202);
+    }
+    if (outcome.kind === "buffer_full") {
+      logHeld("buffer_full", input);
+      return c.json({ reason: "buffer_full" }, 409);
+    }
+    c.set("runId", outcome.id);
+    logRun(outcome, input);
+    const body = {
+      id: outcome.id,
+      reason: outcome.reason,
+      status: outcome.runStatus,
+    };
+    if (outcome.httpStatus === 201) {
       return c.json(body, 201);
     }
-    if (result.reason === "replay") {
+    if (outcome.httpStatus === 200) {
       return c.json(body, 200);
     }
     return c.json(body, 409);
@@ -158,6 +164,46 @@ export function createApi(options: CreateApiOptions): Hono<ApiEnv> {
   });
 
   return app;
+}
+
+function logHeld(reason: "buffered" | "buffer_full", input: CreateRunInput): void {
+  if (input.chatId === null) {
+    throw new ApiError("internal_error");
+  }
+  logger.info(
+    {
+      reason,
+      idempotency_key: input.idempotencyKey,
+      chat_id: input.chatId.toString(),
+    },
+    "http dialog buffered",
+  );
+}
+
+function logRun(
+  outcome: Extract<HttpDialogPostOutcome, { kind: "run" }>,
+  input: CreateRunInput,
+): void {
+  if (input.chatId === null) {
+    logger.info(
+      {
+        run_id: outcome.id,
+        reason: outcome.reason,
+        idempotency_key: input.idempotencyKey,
+      },
+      "enqueue finished",
+    );
+    return;
+  }
+  logger.info(
+    {
+      run_id: outcome.id,
+      reason: outcome.reason,
+      idempotency_key: input.idempotencyKey,
+      chat_id: input.chatId.toString(),
+    },
+    "enqueue finished",
+  );
 }
 
 function tokenDigests(stored: readonly { readonly sha256: Uint8Array }[]): readonly Uint8Array[] {
