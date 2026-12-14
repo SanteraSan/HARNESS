@@ -19,6 +19,8 @@ begin
   end if;
 end $$;
 
+-- attempts = 0: уже записанная неудачная попытка не становится отправленной.
 update run_deliveries
 set sent_at = prepared_at
-where sent_at is null;
+where sent_at is null
+  and attempts = 0;

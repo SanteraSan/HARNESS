@@ -209,7 +209,6 @@ async function touchSlot(
       if (!gate.active) {
         return;
       }
-      gate.cancelled = true;
       await finish({
         status: "cancelled",
         finalText: null,
@@ -219,6 +218,11 @@ async function touchSlot(
         promptTokens: null,
         completionTokens: null,
       });
+      if (!gate.active) {
+        return;
+      }
+      // После записи: отказ finish не должен помечать отмену завершённой.
+      gate.cancelled = true;
       if (!gate.abort.signal.aborted) {
         gate.abort.abort();
       }

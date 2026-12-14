@@ -393,6 +393,78 @@ describe("resumeUndelivered", () => {
     expect(exhausted?.sent_at).toBeNull();
     expect(exhausted?.attempts).toBe(3);
   });
+
+  it("должен продолжить обход, если разбор одной строки бросил ошибку", async () => {
+    const brokenId = fixedId(80);
+    const okId = fixedId(81);
+    await insertRun({
+      id: brokenId,
+      key: "scan-broken",
+      source: "telegram",
+      status: "succeeded",
+      chatId: CHAT_ID,
+      ageSeconds: 100,
+      finalText: "сломанный",
+      error: null,
+    });
+    await insertRun({
+      id: okId,
+      key: "scan-ok",
+      source: "telegram",
+      status: "succeeded",
+      chatId: CHAT_ID,
+      ageSeconds: 40,
+      finalText: "целый",
+      error: null,
+    });
+
+    const bodies: string[] = [];
+    const resumeBridge = {
+      resumeUndelivered: (): Promise<void> => Promise.reject(new Error("resume was not installed")),
+    };
+    createTelegramBot({
+      token: TOKEN,
+      allowedUserIds: ["7"],
+      agentId: AGENT_ID,
+      enqueue: () => Promise.resolve({ runId: okId, reason: "created" }),
+      readRun: (runId) => readRunSnapshot(sql, runId),
+      delivery: { sent: new Set() },
+      isStopped: () => false,
+      sleep: () => Promise.resolve(),
+      now: () => 0,
+      track: () => undefined,
+      fetch: (_input, init) => {
+        bodies.push(typeof init?.body === "string" ? init.body : "");
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              result: {
+                message_id: 2,
+                date: 1,
+                chat: { id: 1, type: "private" },
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      },
+      prepareDelivery: (run) => {
+        if (run.id === brokenId) {
+          return Promise.reject(new Error("prepare failed"));
+        }
+        return prepareRunDelivery(sql, run);
+      },
+      sql,
+      resumeBridge,
+    });
+
+    await resumeBridge.resumeUndelivered();
+    const sent = bodies.map(parseSend);
+    expect(sent.map((item) => item.text)).toEqual(["целый"]);
+    expect(await deliveryRow(brokenId)).toBeNull();
+    expect((await deliveryRow(okId))?.sent_at).not.toBeNull();
+  });
 });
 
 function deps(snapshot: RunSnapshot, patch: Partial<FollowDeps> & Pick<FollowDeps, "send">): FollowDeps {

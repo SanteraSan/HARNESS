@@ -234,6 +234,8 @@ async function reapExpiredRuns(sql: Sql): Promise<number> {
 
 /**
  * Пишет итог только пока строка running у этого workerId.
+ * Флаг отмены на момент записи сильнее уже прочитанного итога: иначе succeeded
+ * затирал бы отмену, принятую между чтением флага и этим update.
  * Иначе false: чужой воркер не ставит succeeded и не снимает чужой лок.
  */
 async function finishRun(
@@ -246,13 +248,34 @@ async function finishRun(
   assertFinishOutcome(outcome);
   const updated = await sql<{ id: string }[]>`
     update runs
-    set status = ${outcome.status},
-        final_text = ${outcome.finalText},
-        error = ${outcome.error},
-        model_alias = ${outcome.modelAlias},
-        provider = ${outcome.provider},
-        prompt_tokens = ${outcome.promptTokens},
-        completion_tokens = ${outcome.completionTokens},
+    set status = case
+          when cancel_requested_at is not null then 'cancelled'
+          else ${outcome.status}
+        end,
+        final_text = case
+          when cancel_requested_at is not null then null::text
+          else ${outcome.finalText}
+        end,
+        error = case
+          when cancel_requested_at is not null then null::text
+          else ${outcome.error}
+        end,
+        model_alias = case
+          when cancel_requested_at is not null then null::text
+          else ${outcome.modelAlias}
+        end,
+        provider = case
+          when cancel_requested_at is not null then null::text
+          else ${outcome.provider}
+        end,
+        prompt_tokens = case
+          when cancel_requested_at is not null then null::integer
+          else ${outcome.promptTokens}
+        end,
+        completion_tokens = case
+          when cancel_requested_at is not null then null::integer
+          else ${outcome.completionTokens}
+        end,
         finished_at = now(),
         locked_by = null,
         locked_until = null

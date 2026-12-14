@@ -1,4 +1,5 @@
 import { errorCode, logger } from "../config.js";
+import { redact } from "../model/redact.js";
 import type { EnqueueInput, RunQueue, RunStatus } from "../contracts/types.js";
 import { RUN_STATUSES } from "../contracts/types.js";
 import type { Sql } from "../db/client.js";
@@ -83,7 +84,23 @@ export async function handleHttpDialogPost(
   if (input.chatId === null) {
     return fromEnqueue(await enqueue(enqueueInput(input)));
   }
+  const chatId = input.chatId;
 
+  return withHttpDialogLock(sql, input.agentId, chatId, () =>
+    decideHttpDialogPost(sql, enqueue, { ...input, chatId }),
+  );
+}
+
+/**
+ * Чтение буфера, постановка и запись строки идут под одним замком пары.
+ * Иначе второй запрос успевает создать запуск по уже устаревшей проверке
+ * и стереть текст, который первый запрос уже принял в буфер.
+ */
+async function decideHttpDialogPost(
+  sql: Sql,
+  enqueue: HttpBufferEnqueue,
+  input: HttpDialogPostInput & { chatId: bigint },
+): Promise<HttpDialogPostOutcome> {
   const existing = await findExistingRun(sql, input.agentId, input.idempotencyKey);
   if (existing !== null) {
     await deleteBufferKey(sql, input.agentId, input.idempotencyKey);
@@ -139,6 +156,17 @@ export async function releaseNextHttpDialog(
   if (!isUuid(agentId)) {
     throw new ApiError("internal_error");
   }
+  return withHttpDialogLock(sql, agentId, chatId, () =>
+    releaseHeldHttpDialog(sql, enqueue, agentId, chatId),
+  );
+}
+
+async function releaseHeldHttpDialog(
+  sql: Sql,
+  enqueue: HttpBufferEnqueue,
+  agentId: string,
+  chatId: bigint,
+): Promise<ReleasedHttpDialog | null> {
   const chat = chatText(chatId);
   const chatParam = sql.types.chat_id(chat);
   const rows = await sql<Record<string, unknown>[]>`
@@ -189,7 +217,7 @@ export async function releaseNextHttpDialog(
     {
       reason: result.reason,
       run_id: result.runId,
-      idempotency_key: row.idempotencyKey,
+      idempotency_key: loggedIdempotencyKey(row.idempotencyKey),
       chat_id: row.chatId.toString(),
     },
     "http dialog released",
@@ -238,6 +266,31 @@ async function releaseReadyHttpDialogs(
     }
     await releaseNextHttpDialog(sql, enqueue, entry.agent_id, chatId);
   }
+}
+
+/**
+ * Замок только на пару агент и чат этого буфера. Способ замка H4-P2 он не выбирает.
+ * Транзакция держит его на всё решение: чтение, постановка и запись строки.
+ * Постановка идёт своим соединением и свой замок берёт сама.
+ */
+async function withHttpDialogLock<T>(
+  sql: Sql,
+  agentId: string,
+  chatId: bigint,
+  body: () => Promise<T>,
+): Promise<T> {
+  const lockKey = `http:${agentId}:${chatText(chatId)}`;
+  let result!: T;
+  await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+    result = await body();
+  });
+  return result;
+}
+
+/** В лог ключ попадает без шаблонов секрета. В базу пишется исходная строка. */
+function loggedIdempotencyKey(idempotencyKey: string): string {
+  return redact(idempotencyKey, []);
 }
 
 function outcomeFromSave(saved: SaveResult): HttpDialogPostOutcome {
@@ -294,7 +347,7 @@ function fromEnqueue(result: HttpBufferEnqueueResult): HttpDialogPostOutcome {
 
 /**
  * Вставка и подсчёт — одна транзакция.
- * Замок только на пару агент и чат этого буфера: способ замка H4-P2 он не выбирает.
+ * Замок пары уже держит вызывающий: повторный замок с другого соединения встал бы в тупик.
  * buffer_full строку не пишет. Уже лежащий ключ текст не заменяет.
  */
 async function saveHttpDialogMessage(
@@ -308,10 +361,8 @@ async function saveHttpDialogMessage(
     return "rejected";
   }
   const chat = chatText(chatId);
-  const lockKey = `http:${agentId}:${chat}`;
   try {
     return await sql.begin(async (tx) => {
-      await tx`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
       const existing = await tx<{ id: string }[]>`
         select id
         from http_dialog_buffer

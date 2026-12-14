@@ -455,6 +455,28 @@ describe("RunQueue", () => {
     expect(await queue.claimNext("worker-b", 30)).toBeNull();
   });
 
+  it("должен finish с succeeded записать cancelled, если флаг отмены уже стоит", async () => {
+    const created = await queue.enqueue(enqueueInput("finish-cancel-flag", null));
+    const claimed = mustClaim(await queue.claimNext("worker-a", 30));
+    expect(claimed.id).toBe(created.run.id);
+    await sql`
+      update runs
+      set cancel_requested_at = now()
+      where id = ${claimed.id}
+    `;
+
+    expect(await queue.finish(claimed.id, "worker-a", succeeded("текст модели"))).toBe(true);
+    const row = await storedRun(claimed.id);
+    expect(row.status).toBe("cancelled");
+    expect(row.final_text).toBeNull();
+    expect(row.error).toBeNull();
+    expect(row.model_alias).toBeNull();
+    expect(row.provider).toBeNull();
+    expect(row.prompt_tokens).toBeNull();
+    expect(row.completion_tokens).toBeNull();
+    expect(row.locked_by).toBeNull();
+  });
+
   it("должен записать failed и не отдавать запуск повторно", async () => {
     const created = await queue.enqueue(enqueueInput("finish-bad", null));
     const claimed = mustClaim(await queue.claimNext("worker-a", 30));

@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { logger, type ClientTokenHash } from "../config.js";
 import type { RunQueue } from "../contracts/types.js";
 import type { Sql } from "../db/client.js";
+import { redact } from "../model/redact.js";
 import { createRunQueue } from "../queue/index.js";
 import {
   listAdminAgents,
@@ -173,7 +174,7 @@ function logHeld(reason: "buffered" | "buffer_full", input: CreateRunInput): voi
   logger.info(
     {
       reason,
-      idempotency_key: input.idempotencyKey,
+      idempotency_key: redact(input.idempotencyKey, []),
       chat_id: input.chatId.toString(),
     },
     "http dialog buffered",
@@ -189,7 +190,7 @@ function logRun(
       {
         run_id: outcome.id,
         reason: outcome.reason,
-        idempotency_key: input.idempotencyKey,
+        idempotency_key: redact(input.idempotencyKey, []),
       },
       "enqueue finished",
     );
@@ -199,7 +200,7 @@ function logRun(
     {
       run_id: outcome.id,
       reason: outcome.reason,
-      idempotency_key: input.idempotencyKey,
+      idempotency_key: redact(input.idempotencyKey, []),
       chat_id: input.chatId.toString(),
     },
     "enqueue finished",

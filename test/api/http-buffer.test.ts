@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApi } from "../../src/api/app.js";
 import { parseDecimalChatId } from "../../src/api/chat-id.js";
 import {
+  handleHttpDialogPost,
   httpBufferEnqueue,
   releaseNextHttpDialog,
   type HttpBufferEnqueue,
@@ -258,8 +259,11 @@ describe("httpDialogBuffer", () => {
     expect(live.status).toBe(201);
     const saved = await postRuns(chatBody("log-key", marker));
     expect(saved.status).toBe(202);
+    const secretKey = "Bearer test-secret-value";
+    const masked = await postRuns(chatBody(secretKey, "секрет в ключе"));
+    expect(masked.status).toBe(202);
 
-    for (let index = 0; index < 7; index += 1) {
+    for (let index = 0; index < 6; index += 1) {
       const extra = await postRuns(chatBody(`log-extra-${index}`, `ряд ${index}`));
       expect(extra.status).toBe(202);
     }
@@ -275,6 +279,13 @@ describe("httpDialogBuffer", () => {
     expect(logged).toContain("log-key");
     expect(logged).toContain(CHAT_ID);
     expect(logged).not.toContain(TOKEN);
+    expect(logged).not.toContain(secretKey);
+    const storedKey = await sql<{ idempotency_key: string }[]>`
+      select idempotency_key
+      from http_dialog_buffer
+      where idempotency_key = ${secretKey}
+    `;
+    expect(storedKey).toEqual([{ idempotency_key: secretKey }]);
   });
 
   it("должен пустой chat_id не класть строку в буфер", async () => {
@@ -344,6 +355,61 @@ describe("httpDialogBuffer", () => {
     expect(reasons).toEqual(new Set(["buffer_full", "buffered"]));
     expect(await countBuffer()).toBe(8);
     expect(await countRuns()).toBe(1);
+  });
+
+  it("должен не пускать вторую постановку, пока первая держит замок буфера", async () => {
+    const chatId = requiredChat();
+    let started = 0;
+    let releaseEnqueue = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseEnqueue = resolve;
+    });
+    const enqueue: HttpBufferEnqueue = () => {
+      started += 1;
+      if (started === 1) {
+        return gate.then(() => ({
+          runId: "00000000-0000-4000-8000-0000000000aa",
+          reason: "dialog_busy" as const,
+          runStatus: "running" as const,
+        }));
+      }
+      return Promise.resolve({
+        runId: "00000000-0000-4000-8000-0000000000aa",
+        reason: "dialog_busy",
+        runStatus: "running",
+      });
+    };
+
+    const first = handleHttpDialogPost(sql, enqueue, {
+      agentId: AGENT_ID,
+      idempotencyKey: "lock-a",
+      message: "первый",
+      chatId,
+    });
+    await vi.waitFor(() => {
+      expect(started).toBe(1);
+    });
+    const second = handleHttpDialogPost(sql, enqueue, {
+      agentId: AGENT_ID,
+      idempotencyKey: "lock-b",
+      message: "второй",
+      chatId,
+    });
+    const deadline = Date.now() + 200;
+    while (Date.now() < deadline) {
+      if (started > 1) {
+        break;
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+    }
+    expect(started).toBe(1);
+    releaseEnqueue();
+    const outcomes = await Promise.all([first, second]);
+    expect(outcomes.map((item) => item.kind).sort()).toEqual(["buffered", "buffered"]);
+    expect(started).toBe(1);
+    expect(await countBuffer()).toBe(2);
   });
 });
 
