@@ -23,6 +23,7 @@ describe("redact", () => {
       databaseUrl: "postgres://harness:test-secret-value@127.0.0.1:5442/harness",
       litellmApiKey: "",
       harnessApiToken: "",
+      harnessAdminToken: "",
       telegramBotToken: "",
       connectorSecretsKey: vault,
     }))).toBe(`ключ ${REDACTED} сейф ${REDACTED}`);
@@ -61,20 +62,26 @@ describe("redact", () => {
       harnessTestDatabaseUrl: "",
       litellmApiKey: "test-api-key",
       harnessApiToken: "",
+      harnessAdminToken: "admin-token-fixture",
       telegramBotToken: "short",
     });
 
     expect(secrets).toContain(databaseUrl);
     expect(secrets).toContain("test-api-key");
     expect(secrets).toContain("short");
+    expect(secrets).toContain("admin-token-fixture");
     expect(secrets).not.toContain("");
     expect(secrets).not.toContain(REDACTED);
 
-    const masked = redact(`url ${databaseUrl} key test-api-key tok short`, secrets);
+    const masked = redact(
+      `url ${databaseUrl} key test-api-key tok short admin admin-token-fixture`,
+      secrets,
+    );
     expect(masked).not.toContain(databaseUrl);
     expect(masked).not.toContain("test-secret-value");
     expect(masked).not.toContain("test-api-key");
     expect(masked).not.toContain("short");
+    expect(masked).not.toContain("admin-token-fixture");
     expect(masked).toContain(REDACTED);
   });
 });

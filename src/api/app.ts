@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 
-import { logger } from "../config.js";
+import { logger, type ClientTokenHash } from "../config.js";
 import type { RunQueue } from "../contracts/types.js";
 import type { Sql } from "../db/client.js";
 import { createRunQueue } from "../queue/index.js";
@@ -11,7 +11,7 @@ import {
   listAdminSteps,
   readWebAsset,
 } from "./admin.js";
-import { bearerMatches } from "./auth.js";
+import { assembleClientCredentials, bearerMatches, bearerMatchesAny } from "./auth.js";
 import { readCreateRunInput } from "./body.js";
 import { ApiError, clientFailure } from "./errors.js";
 import { findLocalAgentId, readRunWithSteps } from "./read-run.js";
@@ -27,6 +27,8 @@ type ApiEnv = {
 export interface CreateApiOptions {
   sql: Sql;
   token: string;
+  /** Именованные хеши рядом с непустым token. Пустой token их не включает. */
+  clientTokens?: readonly ClientTokenHash[];
   /** Пустая строка не открывает JSON. Старые вызовы могут поле не передавать. */
   adminToken?: string;
   queue?: RunQueue;
@@ -36,6 +38,8 @@ export interface CreateApiOptions {
 export function createApi(options: CreateApiOptions): Hono<ApiEnv> {
   const queue = options.queue ?? createRunQueue(options.sql);
   const adminToken = options.adminToken ?? "";
+  // Хеш legacy считается один раз и хранится под именем. Запрос сравнивает только суммы.
+  const storedClientTokens = assembleClientCredentials(options.token, options.clientTokens ?? []);
   const app = new Hono<ApiEnv>();
 
   app.use("*", async (c, next) => {
@@ -43,9 +47,12 @@ export function createApi(options: CreateApiOptions): Hono<ApiEnv> {
     c.header("X-Content-Type-Options", "nosniff");
     if (!isPublicRoute(c.req.method, c.req.path)) {
       const header = c.req.raw.headers.get("authorization") ?? undefined;
-      // JSON админки сравнивает свой токен. Токен API эти пути не открывает.
-      const expected = isAdminApi(c.req.path) ? adminToken : options.token;
-      if (!bearerMatches(expected, header)) {
+      // JSON админки сравнивает свой токен. Токен API и имена файла эти пути не открывают.
+      if (isAdminApi(c.req.path)) {
+        if (!bearerMatches(adminToken, header)) {
+          throw new ApiError("unauthorized");
+        }
+      } else if (!bearerMatchesAny(tokenDigests(storedClientTokens), header)) {
         throw new ApiError("unauthorized");
       }
     }
@@ -151,6 +158,14 @@ export function createApi(options: CreateApiOptions): Hono<ApiEnv> {
   });
 
   return app;
+}
+
+function tokenDigests(stored: readonly { readonly sha256: Uint8Array }[]): readonly Uint8Array[] {
+  const digests: Uint8Array[] = [];
+  for (const row of stored) {
+    digests.push(row.sha256);
+  }
+  return digests;
 }
 
 function isPublicRoute(method: string, requestPath: string): boolean {

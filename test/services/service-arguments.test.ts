@@ -40,12 +40,6 @@ const JIRA_NAMES = [
   "transition_issue",
   "get_issue",
   "find_issues",
-  "move_issue_to_sprint",
-  "assign_issue",
-  "add_issue_comment",
-  "set_issue_description",
-  "update_issue_labels",
-  "add_remote_link",
 ] as const;
 
 const SHAPES: Record<
@@ -75,36 +69,6 @@ const SHAPES: Record<
     effect: "read",
     required: null,
     fields: { project_key: [1, 10], text: [1, 200], status: [1, 64] },
-  },
-  move_issue_to_sprint: {
-    effect: "write",
-    required: ["issue_key"],
-    fields: { issue_key: [1, 32], sprint_id: [1, 18], sprint_name: [1, 80] },
-  },
-  assign_issue: {
-    effect: "write",
-    required: ["issue_key", "assignee"],
-    fields: { issue_key: [1, 32], assignee: [0, 200] },
-  },
-  add_issue_comment: {
-    effect: "write",
-    required: ["issue_key", "text"],
-    fields: { issue_key: [1, 32], text: [1, 4000] },
-  },
-  set_issue_description: {
-    effect: "write",
-    required: ["issue_key", "description"],
-    fields: { issue_key: [1, 32], description: [0, 4000] },
-  },
-  update_issue_labels: {
-    effect: "write",
-    required: ["issue_key"],
-    fields: { issue_key: [1, 32] },
-  },
-  add_remote_link: {
-    effect: "write",
-    required: ["issue_key", "url", "title"],
-    fields: { issue_key: [1, 32], url: [1, 2000], title: [1, 255] },
   },
 };
 
@@ -412,7 +376,7 @@ describe("service arguments", () => {
     expect(steps.some((step) => step.kind === "policy_deny" && step.toolName === "Bash")).toBe(true);
   });
 
-  it("должен загрузить config/jira.services.json через parseServicesManifest и увидеть десять имён без секрета в файле", async () => {
+  it("должен загрузить config/jira.services.json через parseServicesManifest и увидеть четыре имени S06 без секрета в файле", async () => {
     const raw = await readFile(JIRA_PATH, "utf8");
     expect(raw).not.toContain(SECRET);
     expect(raw).not.toContain("Bearer ");

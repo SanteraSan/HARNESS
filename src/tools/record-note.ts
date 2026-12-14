@@ -1,6 +1,6 @@
 /* Запись только в каталог, который resolveInsideRoot уже удержал внутри out. */
 /* eslint-disable security/detect-non-literal-fs-filename -- путь после тюрьмы I19, литерал невозможен */
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { type Stats } from "node:fs";
 import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -31,7 +31,7 @@ const recordNoteParameters = z.object({
     .string()
     .min(1)
     .max(256)
-    .describe("Ключ идемпотентности: повтор возвращает первый результат"),
+    .describe("Ключ идемпотентности: то же тело возвращает первую запись"),
 });
 
 interface NoteRequest {
@@ -43,7 +43,7 @@ interface NoteRequest {
 export const recordNoteTool: Tool = {
   name: "record_note",
   description:
-    "Записывает текстовый файл в каталог out. Повтор с тем же ключом идемпотентности возвращает первый результат и не создаёт второй файл.",
+    "Записывает текстовый файл в каталог out. Тот же ключ и то же тело возвращают первую запись. Другой путь или другой текст с тем же ключом не создаёт второй файл: отказ idempotency_conflict.",
   effect: "write",
   parameters: recordNoteParameters,
   execute(args: unknown, ctx: ToolContext): Promise<ToolOutcome> {
@@ -64,15 +64,17 @@ export const recordNoteTool: Tool = {
 };
 
 async function writeNote(ctx: ToolContext, request: NoteRequest): Promise<ToolOutcome> {
+  const segments = noteSegments(request.path);
+  const normalizedPath = segments.join("/");
+  const bodySha256 = noteBodySha256(normalizedPath, request.text);
   const replay = await readReplay(ctx.fileRoot, ctx.agentId, request.idempotencyKey);
   if (replay !== null) {
-    return written(replay);
+    return replayOutcome(replay, normalizedPath, bodySha256);
   }
 
-  const segments = noteSegments(request.path);
   const outReal = await openOut(ctx.fileRoot, true);
   const target = await resolveNewNote(outReal, segments);
-  const outcomeText = `wrote ${segments.join("/")}`;
+  const outcomeText = `wrote ${normalizedPath}`;
   const raced = await commitNote(
     outReal,
     ctx.agentId,
@@ -81,8 +83,54 @@ async function writeNote(ctx: ToolContext, request: NoteRequest): Promise<ToolOu
     segments.slice(1).join("/"),
     request.text,
     outcomeText,
+    bodySha256,
   );
-  return written(raced ?? outcomeText);
+  if (raced !== null) {
+    return replayOutcome(raced, normalizedPath, bodySha256);
+  }
+  return written(outcomeText);
+}
+
+/** Локальный канон — путь и текст, потому что у инструмента нет конверта сервиса. */
+function noteBodySha256(normalizedPath: string, text: string): string {
+  const canonical = `{"path":${JSON.stringify(normalizedPath)},"text":${JSON.stringify(text)}}`;
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+function replayOutcome(hit: LedgerHit, normalizedPath: string, bodySha256: string): ToolOutcome {
+  if (hit.bodySha256 === null) {
+    // В старом журнале нет хеша, сверка текста для такой строки невозможна.
+    const storedPath = wrotePath(hit.text);
+    if (storedPath === null || storedPath !== normalizedPath) {
+      throw new ToolFailure("idempotency_conflict", "idempotency_conflict");
+    }
+    return written(hit.text);
+  }
+  if (!sameDigest(hit.bodySha256, bodySha256)) {
+    throw new ToolFailure("idempotency_conflict", "idempotency_conflict");
+  }
+  return written(hit.text);
+}
+
+function wrotePath(outcomeText: string): string | null {
+  const prefix = "wrote ";
+  if (!outcomeText.startsWith(prefix)) {
+    return null;
+  }
+  const relative = outcomeText.slice(prefix.length);
+  if (relative.length === 0 || relative.includes("\0")) {
+    return null;
+  }
+  return relative;
+}
+
+function sameDigest(left: string, right: string): boolean {
+  const a = Buffer.from(left, "utf8");
+  const b = Buffer.from(right, "utf8");
+  if (a.length !== b.length) {
+    return false;
+  }
+  return timingSafeEqual(a, b);
 }
 
 function written(text: string): ToolOutcome {
@@ -207,7 +255,7 @@ async function readReplay(
   fileRoot: string,
   agentId: string,
   idempotencyKey: string,
-): Promise<string | null> {
+): Promise<LedgerHit | null> {
   const outReal = await openOut(fileRoot, false);
   if (outReal === null) {
     return null;
@@ -228,7 +276,8 @@ async function commitNote(
   relativeInsideOut: string,
   text: string,
   outcomeText: string,
-): Promise<string | null> {
+  bodySha256: string,
+): Promise<LedgerHit | null> {
   await mkdirIfMissing(path.join(outReal, LEDGER_DIR));
   const ledgerDir = await resolveInsideRoot(outReal, LEDGER_DIR);
   await assertDirectory(ledgerDir);
@@ -238,7 +287,7 @@ async function commitNote(
     return existing;
   }
   const ledgerFile = path.join(ledgerDir, name);
-  const payload = JSON.stringify({ text: outcomeText });
+  const payload = JSON.stringify({ text: outcomeText, body_sha256: bodySha256 });
 
   try {
     await writeFile(ledgerFile, payload, { encoding: "utf8", flag: "wx" });
@@ -275,7 +324,7 @@ function ledgerName(agentId: string, idempotencyKey: string): string {
 }
 
 /** realpath файла ключа: симлинк наружу не читается и не становится результатом. */
-async function readLedgerFile(ledgerDir: string, name: string): Promise<string | null> {
+async function readLedgerFile(ledgerDir: string, name: string): Promise<LedgerHit | null> {
   let real: string;
   try {
     real = await resolveInsideRoot(ledgerDir, name);
@@ -291,7 +340,7 @@ async function readLedgerFile(ledgerDir: string, name: string): Promise<string |
   return readLedger(real);
 }
 
-async function readLedger(ledgerFile: string): Promise<string | null> {
+async function readLedger(ledgerFile: string): Promise<LedgerHit | null> {
   const info = await statIfExists(ledgerFile);
   if (info === null) {
     return null;
@@ -299,7 +348,7 @@ async function readLedger(ledgerFile: string): Promise<string | null> {
   if (!info.isFile()) {
     throw new ToolFailure("bad_ledger", "tool failed");
   }
-  // Размер журнала не превращает повтор ключа в ошибку: возвращается первый результат.
+  // Размер журнала не превращает повтор того же тела в ошибку.
   const raw = await readFile(ledgerFile);
   let decoded: string;
   try {
@@ -310,7 +359,12 @@ async function readLedger(ledgerFile: string): Promise<string | null> {
   return parseLedger(decoded);
 }
 
-function parseLedger(raw: string): string {
+interface LedgerHit {
+  text: string;
+  bodySha256: string | null;
+}
+
+function parseLedger(raw: string): LedgerHit {
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -324,10 +378,21 @@ function parseLedger(raw: string): string {
   if (typeof text !== "string" || text.length === 0) {
     throw new ToolFailure("bad_ledger", "tool failed");
   }
-  return text;
+  return { text, bodySha256: readBodySha256(value) };
 }
 
-/** JSON.parse объекта. Чужие ключи не копируются: читается только text. */
+function readBodySha256(value: Record<string, unknown>): string | null {
+  if (!Object.hasOwn(value, "body_sha256")) {
+    return null;
+  }
+  const hash = value.body_sha256;
+  if (typeof hash !== "string" || hash.length !== 64 || !/^[0-9a-f]{64}$/.test(hash)) {
+    throw new ToolFailure("bad_ledger", "tool failed");
+  }
+  return hash;
+}
+
+/** JSON.parse объекта. Чужие ключи не копируются: читаются только text и body_sha256. */
 function isLedgerRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;

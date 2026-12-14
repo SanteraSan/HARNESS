@@ -66,7 +66,8 @@ HARNESS_TEST_DATABASE_URL=postgres://harness_test:<пароль роли harness
 | `LITELLM_BASE_URL` | `http://127.0.0.1:4000/v1` |
 | `LITELLM_ALLOWED_HOSTS` | пусто, пока шлюз на `127.0.0.1` |
 | `LITELLM_API_KEY` | готовый ключ стека с моделью `agent` |
-| `HARNESS_API_TOKEN` | свой bearer; в примерах плейсхолдер `test-secret-value` |
+| `HARNESS_API_TOKEN` | свой bearer; в примерах плейсхолдер `test-secret-value`. Пустое значение API не открывает |
+| `CLIENT_TOKEN_HASHES` | путь к файлу хешей, режим не слабее `0600`. Пусто — остаётся только `legacy` |
 | `AGENT_SLUG` | `clerk` |
 | `FILE_ROOT` | `./workspace` |
 | `WORKER_ID` | пусто, тогда имя хоста |
@@ -78,7 +79,7 @@ HARNESS_TEST_DATABASE_URL=postgres://harness_test:<пароль роли harness
 
 Ключ с моделью `agent` в стеке уже выпускается `./litellm/issue-keys.sh`. Подходит `LITELLM_CONTINUE_KEY`, `LITELLM_TASKFLOW_KEY` и остальные клиентские ключи той таблицы, кроме `LITELLM_DEVMEM_KEY`. Значение копируется в локальный `.env` HARNESS и в git не коммитится.
 
-`HARNESS_API_TOKEN` пустым не оставляют: `npm run api` с пустым токеном завершается. Плейсхолдер примеров — `test-secret-value`. В заголовок идёт ровно та строка, которая лежит в `.env`.
+`HARNESS_API_TOKEN` пустым не оставляют: `npm run api` с пустым токеном завершается до `listen`, даже если файл хешей непустой. Непустое значение становится именем `legacy`. Файл `CLIENT_TOKEN_HASHES` только добавляет другие имена. Плейсхолдер примеров — `test-secret-value`. В заголовок идёт сам токен, не его хеш и не имя строки. В файл хешей кладётся имя, один пробел и 64 hex SHA-256 этого токена. Имя `legacy` в файле вместе с непустым токеном окружения процесс не пускает. Повтор одной и той же суммы и сумма, совпавшая с SHA-256 токена окружения, тоже не пускают.
 
 ## Алиас `agent`
 
@@ -171,7 +172,7 @@ curl -sS -w '\nHTTP %{http_code}\n' \
 | 200 | `replay` | тот же `idempotency_key`, тот же `id` |
 | 409 | `dialog_busy` | у этого `chat_id` уже есть живой запуск; в примере поля нет |
 | 404 | `unknown_agent` | slug не `clerk` или сид не применялся |
-| 401 | `unauthorized` | нет bearer или он не равен `HARNESS_API_TOKEN` |
+| 401 | `unauthorized` | нет bearer, либо SHA-256 предъявленного токена не совпал ни с суммой `legacy`, ни со строкой файла. Имя и хеш в заголовок не кладут |
 
 Чтение. Замените `<id>` на поле `id` из ответа POST, без угловых скобок:
 

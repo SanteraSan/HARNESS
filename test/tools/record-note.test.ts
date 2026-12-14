@@ -28,7 +28,7 @@ describe("record_note", () => {
       root.ctx,
     );
     const second = await recordNoteTool.execute(
-      { path: "out/two.txt", text: "другая", idempotency_key: "same" },
+      { path: "out/one.txt", text: "первая", idempotency_key: "same" },
       root.ctx,
     );
 
@@ -41,9 +41,6 @@ describe("record_note", () => {
     });
     expect(second).toEqual(first);
     expect(await readFile(path.join(root.root, "out", "one.txt"), "utf8")).toBe("первая");
-    await expect(stat(path.join(root.root, "out", "two.txt"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
     expect(await noteNames(root.root)).toEqual(["one.txt"]);
   });
 
@@ -67,11 +64,91 @@ describe("record_note", () => {
     await writeFile(ledgerPath, bloated);
 
     const second = await recordNoteTool.execute(
-      { path: "out/two.txt", text: "другая", idempotency_key: "fat" },
+      { path: "out/one.txt", text: "первая", idempotency_key: "fat" },
       root.ctx,
     );
 
     expect(second).toEqual(first);
+    expect(await readFile(path.join(root.root, "out", "one.txt"), "utf8")).toBe("первая");
+    await expect(stat(path.join(root.root, "out", "two.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("должен отказать, если тот же ключ пришёл с другим текстом, и не создать второй файл", async () => {
+    const root = mustJail(jail);
+    const first = await recordNoteTool.execute(
+      { path: "out/one.txt", text: "первая", idempotency_key: "same-text" },
+      root.ctx,
+    );
+    const second = await recordNoteTool.execute(
+      { path: "out/one.txt", text: "другая", idempotency_key: "same-text" },
+      root.ctx,
+    );
+
+    expect(first).toEqual({
+      ok: true,
+      text: "wrote out/one.txt",
+      truncated: false,
+      entries: null,
+    });
+    expect(second).toEqual({ ok: false, error: "idempotency_conflict" });
+    expect(await readFile(path.join(root.root, "out", "one.txt"), "utf8")).toBe("первая");
+    await expect(stat(path.join(root.root, "out", "two.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await noteNames(root.root)).toEqual(["one.txt"]);
+  });
+
+  it("должен отказать, если тот же ключ пришёл с другим путём, и не создать второй файл", async () => {
+    const root = mustJail(jail);
+    await recordNoteTool.execute(
+      { path: "out/one.txt", text: "первая", idempotency_key: "same-path" },
+      root.ctx,
+    );
+    const second = await recordNoteTool.execute(
+      { path: "out/two.txt", text: "первая", idempotency_key: "same-path" },
+      root.ctx,
+    );
+
+    expect(second).toEqual({ ok: false, error: "idempotency_conflict" });
+    expect(await readFile(path.join(root.root, "out", "one.txt"), "utf8")).toBe("первая");
+    await expect(stat(path.join(root.root, "out", "two.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await noteNames(root.root)).toEqual(["one.txt"]);
+  });
+
+  it("должен для старого журнала без хеша вернуть первый успех на том же пути и отказать на другом", async () => {
+    const root = mustJail(jail);
+    const first = await recordNoteTool.execute(
+      { path: "out/one.txt", text: "первая", idempotency_key: "legacy" },
+      root.ctx,
+    );
+    const ledgerDir = path.join(root.root, "out", ".record-note");
+    const files = await readdir(ledgerDir);
+    expect(files).toHaveLength(1);
+    const name = files[0];
+    if (name === undefined) {
+      throw new Error("ledger is missing");
+    }
+    await writeFile(
+      path.join(ledgerDir, name),
+      JSON.stringify({ text: "wrote out/one.txt" }),
+      "utf8",
+    );
+
+    const samePath = await recordNoteTool.execute(
+      { path: "out/one.txt", text: "другая", idempotency_key: "legacy" },
+      root.ctx,
+    );
+    const otherPath = await recordNoteTool.execute(
+      { path: "out/two.txt", text: "первая", idempotency_key: "legacy" },
+      root.ctx,
+    );
+
+    expect(samePath).toEqual(first);
+    expect(otherPath).toEqual({ ok: false, error: "idempotency_conflict" });
     expect(await readFile(path.join(root.root, "out", "one.txt"), "utf8")).toBe("первая");
     await expect(stat(path.join(root.root, "out", "two.txt"))).rejects.toMatchObject({
       code: "ENOENT",

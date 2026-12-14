@@ -311,6 +311,7 @@ export class OpenAICompatRunner implements Runner {
             output === null
               ? null
               : { content: output.content, toolCallCount: output.toolCalls.length },
+            (text) => this.mask(text),
           );
     await this.finishFinal(
       ctx,

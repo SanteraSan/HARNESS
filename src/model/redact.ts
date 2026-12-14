@@ -15,6 +15,8 @@ export interface RedactSecretsSource {
   harnessTestDatabaseUrl?: string | null;
   litellmApiKey: string;
   harnessApiToken: string;
+  /** Токен админки. Пустая строка — админка в этом процессе не включена. */
+  harnessAdminToken: string;
   telegramBotToken: string;
   /** Ключ сейфа. Пустая строка — сейф в этом процессе не включён. */
   connectorSecretsKey?: string | null;
@@ -35,6 +37,7 @@ export function collectSecrets(source: RedactSecretsSource): readonly string[] {
     source.harnessTestDatabaseUrl ?? "",
     source.litellmApiKey,
     source.harnessApiToken,
+    source.harnessAdminToken,
     source.telegramBotToken,
     source.connectorSecretsKey ?? "",
   ]);

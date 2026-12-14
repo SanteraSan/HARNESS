@@ -292,6 +292,7 @@ describe("acceptance", () => {
         harnessTestDatabaseUrl: config.harnessTestDatabaseUrl,
         litellmApiKey: config.litellmApiKey,
         harnessApiToken: config.harnessApiToken,
+        harnessAdminToken: config.harnessAdminToken,
         telegramBotToken: config.telegramBotToken,
       });
       const created = await queue.enqueue(
